@@ -3,7 +3,6 @@ package main
 import (
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,6 +99,10 @@ func main() {
 	}
 
 	r := gin.Default()
+	// Only these peers may set X-Forwarded-For; the login limiter relies on it.
+	if err := r.SetTrustedProxies(cfg.TrustedProxies); err != nil {
+		log.Fatalf("TRUSTED_PROXIES: %v", err)
+	}
 	// FRONTEND_URL may hold a comma-separated list of allowed origins
 	// (e.g. "http://localhost:6540,http://localhost:5173").
 	origins := []string{
@@ -111,21 +114,13 @@ func main() {
 		"http://localhost:19006",
 	}
 	for _, o := range strings.Split(cfg.FrontendURL, ",") {
-		if o = strings.TrimSpace(o); o != "" && !slices.Contains(origins, o) {
+		if o = middleware.OriginOf(o); o != "" && !slices.Contains(origins, o) {
 			origins = append(origins, o)
 		}
 	}
 	r.Use(cors.New(cors.Config{
 		AllowOriginFunc: func(origin string) bool {
-			if slices.Contains(origins, origin) {
-				return true
-			}
-			u, err := url.Parse(origin)
-			if err != nil {
-				return false
-			}
-			h := u.Hostname()
-			return h == "localhost" || h == "127.0.0.1" || strings.HasPrefix(h, "192.168.") || strings.HasPrefix(h, "10.") || strings.HasPrefix(h, "172.")
+			return slices.Contains(origins, origin) || middleware.IsPrivateOrigin(origin)
 		},
 		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"},
 		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "Accept", "X-Requested-With"},

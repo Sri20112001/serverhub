@@ -11,7 +11,7 @@
 #      it.
 #
 # Usage:
-#   sudo ./join-fleet.sh -url=http://imagesoft.in:4000 -user=admin
+#   sudo ./join-fleet.sh -url=https://imagesoft.in -user=admin
 #   SERVERHUB_PASSWORD=... sudo ./join-fleet.sh -url=... -user=admin -name=web-01
 #
 # Options:

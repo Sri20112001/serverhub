@@ -6,7 +6,7 @@
 ;   Run ServerHubAgentSetup.exe and enter ServerHub URL + Agent Token.
 ;
 ; Silent / automated install:
-;   ServerHubAgentSetup.exe /VERYSILENT /URL="http://imagesoft.in:4000" /TOKEN="<AGENT_TOKEN>"
+;   ServerHubAgentSetup.exe /VERYSILENT /URL="https://imagesoft.in" /TOKEN="<AGENT_TOKEN>"
 
 #define MyAppName "ServerHub Agent"
 #define MyAppVersion "2.0.0"
@@ -63,7 +63,7 @@ begin
   ConfigPage.Add('ServerHub URL:', False);
   ConfigPage.Add('Agent Token:', False);
 
-  ConfigPage.Values[0] := ExpandConstant('{param:URL|http://imagesoft.in:4000}');
+  ConfigPage.Values[0] := ExpandConstant('{param:URL|https://imagesoft.in}');
   ConfigPage.Values[1] := ExpandConstant('{param:TOKEN|}');
 end;
 
@@ -74,7 +74,7 @@ begin
   begin
     if Trim(ConfigPage.Values[0]) = '' then
     begin
-      MsgBox('Please enter the ServerHub URL (for example, http://imagesoft.in:4000).', mbError, MB_OK);
+      MsgBox('Please enter the ServerHub URL (for example, https://imagesoft.in).', mbError, MB_OK);
       Result := False;
       Exit;
     end;

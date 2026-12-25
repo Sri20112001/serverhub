@@ -64,7 +64,7 @@ export function SettingsNotificationsTab({ c }: { c: SettingsController }) {
               />
               <AlertRow
                 title="Resource pressure"
-                hint="Ping on CPU/RAM/disk threshold crossings"
+                hint="Ping on CPU/RAM/disk threshold crossings and failed health checks"
                 on={notify.events.threshold}
                 onFlip={() => c.patchNotify({ events: { ...notify.events, threshold: !notify.events.threshold } })}
               />

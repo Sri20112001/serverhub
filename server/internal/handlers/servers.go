@@ -341,22 +341,26 @@ func (h *ServersHandler) Metrics(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid id"})
 		return
 	}
-	rangeMap := map[string]string{
-		"1h": "1 hour", "6h": "6 hours", "24h": "24 hours",
-		"7d": "7 days", "30d": "30 days",
+	// Samples are averaged into buckets so every range covers its full
+	// window in at most about 1,440 points.
+	type window struct{ rangeSec, bucketSec int }
+	windows := map[string]window{
+		"1h": {3600, 5}, "6h": {6 * 3600, 15}, "24h": {24 * 3600, 60},
+		"7d": {7 * 24 * 3600, 600}, "30d": {30 * 24 * 3600, 1800},
 	}
 	r := c.DefaultQuery("range", "1h")
-	interval, ok := rangeMap[r]
+	win, ok := windows[r]
 	if !ok {
-		interval = "1 hour"
 		r = "1h"
+		win = windows[r]
 	}
 	rows, err := h.DB.Query(`
-		SELECT id,server_id,timestamp,cpu_usage,memory_usage,memory_used_mb,
-		       disk_usage,disk_used_gb,net_rx,net_tx,load_avg1,uptime_sec
+		SELECT MAX(id),server_id,MAX(timestamp) AS ts,AVG(cpu_usage),AVG(memory_usage),AVG(memory_used_mb),
+		       AVG(disk_usage),AVG(disk_used_gb),MAX(net_rx),MAX(net_tx),AVG(load_avg1),MAX(uptime_sec)
 		FROM server_metrics
-		WHERE server_id=$1 AND timestamp >= NOW() - INTERVAL '`+interval+`'
-		ORDER BY timestamp ASC LIMIT 2000`, id)
+		WHERE server_id=$1 AND timestamp >= NOW() - ($2::int * INTERVAL '1 second')
+		GROUP BY server_id, FLOOR(EXTRACT(EPOCH FROM timestamp) / $3::int)
+		ORDER BY ts ASC`, id, win.rangeSec, win.bucketSec)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
