@@ -3,6 +3,7 @@ import { FolderTree, Pencil, Play, Power, RotateCcw, Terminal, Trash2 } from "lu
 // import { Rocket } from "lucide-react";
 import { Kicker } from "./ui/Kicker";
 import type { ProjectDetails } from "../hooks/useProjectDetails";
+import { useAuth } from "../stores/store";
 
 // Helm card: lifecycle actions (ship it, wake, nap, fresh start), the shell
 // shortcut, plus edit / delete ship.
@@ -15,6 +16,7 @@ export function ProjectHelmActions({
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const isAdmin = useAuth((s) => s.user?.role === "admin");
   return (
     <div className="bg-white dark:bg-panel border border-line dark:border-edge rounded-card p-4 sm:p-5 mt-5">
       <Kicker>Actions</Kicker>
@@ -40,9 +42,11 @@ export function ProjectHelmActions({
         <button className="inline-flex items-center gap-2 rounded-input text-[13px] font-medium px-4 py-2 cursor-pointer border border-transparent whitespace-nowrap transition-colors duration-150 disabled:opacity-55 disabled:cursor-not-allowed bg-white dark:bg-panel border-line dark:border-edge text-ink dark:text-bone hover:bg-paper dark:hover:bg-emboss px-3 py-1.5 text-xs" disabled={d.busy || d.services.filter((s) => s.containerName).length === 0} onClick={() => d.setShowTerminal(true)} title="Open an interactive shell in a service container">
           <Terminal size={13} /> Terminal
         </button>
-        <button className="inline-flex items-center gap-2 rounded-input text-[13px] font-medium px-4 py-2 cursor-pointer border border-transparent whitespace-nowrap transition-colors duration-150 disabled:opacity-55 disabled:cursor-not-allowed bg-white dark:bg-panel border-line dark:border-edge text-ink dark:text-bone hover:bg-paper dark:hover:bg-emboss px-3 py-1.5 text-xs" disabled={d.busy || d.services.filter((s) => s.containerName).length === 0} onClick={() => d.setShowFiles(true)} title="Browse container filesystem and view/download files">
-          <FolderTree size={13} /> Files
-        </button>
+        {isAdmin && (
+          <button className="inline-flex items-center gap-2 rounded-input text-[13px] font-medium px-4 py-2 cursor-pointer border border-transparent whitespace-nowrap transition-colors duration-150 disabled:opacity-55 disabled:cursor-not-allowed bg-white dark:bg-panel border-line dark:border-edge text-ink dark:text-bone hover:bg-paper dark:hover:bg-emboss px-3 py-1.5 text-xs" disabled={d.busy || d.services.filter((s) => s.containerName).length === 0} onClick={() => d.setShowFiles(true)} title="Browse container filesystem and view/download files">
+            <FolderTree size={13} /> Files
+          </button>
+        )}
         <button
           className="inline-flex items-center gap-2 rounded-input text-[13px] font-medium px-4 py-2 cursor-pointer border border-transparent whitespace-nowrap transition-colors duration-150 disabled:opacity-55 disabled:cursor-not-allowed bg-white dark:bg-panel border-line dark:border-edge text-ink dark:text-bone hover:bg-paper dark:hover:bg-emboss px-3 py-1.5 text-xs ml-auto"
           disabled={d.busy}
