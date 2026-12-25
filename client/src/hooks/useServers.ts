@@ -3,6 +3,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useEvents } from "../lib/useEvents";
 import { useUi } from "../stores/store";
+import { refreshUnlessSaving, useOptimisticList } from "./useOptimisticList";
+import type { ManagedServer } from "../lib/types/servers";
 import type { RegistryView } from "../components/ui/RegistryToolbar";
 
 const STATUS_RANK: Record<string, number> = {
@@ -40,7 +42,7 @@ export function useServers(setOnline: (v: boolean) => void) {
   // Live updates via SSE
   useEvents((ev) => {
     if (ev.type === "server.heartbeat" || ev.type === "server.metrics") {
-      void qc.invalidateQueries({ queryKey: ["servers"] });
+      refreshUnlessSaving(qc, ["servers"]);
     }
   });
 
@@ -89,15 +91,15 @@ export function useServers(setOnline: (v: boolean) => void) {
     warning: servers.filter((s) => (s.status ?? "").toUpperCase() === "WARNING").length,
   };
 
-  const deleteServer = async (srv: { id: string | number; name: string }) => {
-    try {
-      await api.deleteServer(Number(srv.id));
-      pushToast(`Server "${srv.name}" deleted.`);
-      void qc.invalidateQueries({ queryKey: ["servers"] });
-    } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Failed to delete server", true);
-    }
-  };
+  const removal = useOptimisticList<ManagedServer, ManagedServer>({
+    queryKey: ["servers"],
+    itemId: (s) => s.id,
+    request: (srv) => api.deleteServer(srv.id),
+    edit: (srv) => (s) => (s.id === srv.id ? null : s),
+    failed: (srv) => `Could not delete server "${srv.name}"`,
+    onSuccess: (srv) => pushToast(`Server "${srv.name}" deleted.`),
+  });
+  const deleteServer = (srv: ManagedServer) => removal.mutate(srv);
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["servers"] });
 

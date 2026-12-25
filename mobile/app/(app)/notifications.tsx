@@ -1,9 +1,10 @@
 import React from "react";
 import { View, Text, ScrollView, TouchableOpacity, RefreshControl } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Bell, CheckCheck } from "lucide-react-native";
 import { notificationsApi } from "../../src/api/servers";
+import { useOptimisticList } from "../../src/hooks/useOptimisticList";
 import { colors } from "../../src/theme/colors";
 import type { InAppNotification } from "../../src/types";
 
@@ -16,15 +17,9 @@ const CATEGORY_COLOR: Record<string, string> = {
 };
 
 function NotifRow({ notif, onRead }: { notif: InAppNotification; onRead: () => void }) {
-  const markRead = async () => {
-    if (notif.read) return;
-    await notificationsApi.markRead(notif.id).catch(() => null);
-    onRead();
-  };
-
   return (
     <TouchableOpacity
-      onPress={markRead}
+      onPress={() => { if (!notif.read) onRead(); }}
       className={`flex-row items-start gap-3 px-4 py-3 border-b border-edge ${notif.read ? "opacity-50" : ""}`}
       accessibilityRole="button"
     >
@@ -48,8 +43,6 @@ function NotifRow({ notif, onRead }: { notif: InAppNotification; onRead: () => v
 }
 
 export default function NotificationsScreen() {
-  const qc = useQueryClient();
-
   const { data: notifications = [], isLoading, isRefetching, refetch } = useQuery<InAppNotification[]>({
     queryKey: ["notifications"],
     queryFn: notificationsApi.list,
@@ -58,10 +51,21 @@ export default function NotificationsScreen() {
 
   const unread = notifications.filter((n) => !n.read).length;
 
-  const markAll = async () => {
-    await notificationsApi.markAllRead().catch(() => null);
-    void qc.invalidateQueries({ queryKey: ["notifications"] });
-  };
+  const markRead = useOptimisticList<InAppNotification, number>({
+    queryKey: ["notifications"],
+    itemId: (n) => n.id,
+    request: (id) => notificationsApi.markRead(id),
+    edit: (id) => (n) => (n.id === id ? { ...n, read: true } : n),
+    failed: () => "Could not mark as read",
+  });
+
+  const markAll = useOptimisticList<InAppNotification, void>({
+    queryKey: ["notifications"],
+    itemId: (n) => n.id,
+    request: () => notificationsApi.markAllRead(),
+    edit: () => (n) => (n.read ? n : { ...n, read: true }),
+    failed: () => "Could not mark all as read",
+  });
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.abyss }}>
@@ -76,7 +80,7 @@ export default function NotificationsScreen() {
           )}
         </View>
         {unread > 0 && (
-          <TouchableOpacity onPress={markAll} className="flex-row items-center gap-1" accessibilityRole="button">
+          <TouchableOpacity onPress={() => markAll.mutate()} className="flex-row items-center gap-1" accessibilityRole="button">
             <CheckCheck size={15} color={colors.fog} />
             <Text className="text-fog text-xs">Mark all read</Text>
           </TouchableOpacity>
@@ -106,7 +110,7 @@ export default function NotificationsScreen() {
           <NotifRow
             key={n.id}
             notif={n}
-            onRead={() => void qc.invalidateQueries({ queryKey: ["notifications"] })}
+            onRead={() => markRead.mutate(n.id)}
           />
         ))}
       </ScrollView>

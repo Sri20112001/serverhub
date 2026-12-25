@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle, RefreshCw, XCircle } from "lucide-react";
 import { api } from "../lib/api";
 import type { AmAlert } from "../lib/types/monitoring";
@@ -6,38 +7,42 @@ import type { BusEvent } from "../lib/types/logs";
 import { Modal } from "./ui/Modal";
 import { Field } from "./ui/Field";
 import { useEvents } from "../lib/useEvents";
+import { refreshUnlessSaving, useOptimisticList } from "../hooks/useOptimisticList";
 import { fmtDuration, severityColor } from "../utils/monitoringFormat";
 
 // Alerts tab: full Alertmanager alert list with counts, refresh and the
 // create-silence modal for firing alerts.
 export function MonitoringAlertsTab() {
-  const [alerts, setAlerts] = useState<AmAlert[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const qc = useQueryClient();
   const [silencing, setSilencing] = useState<AmAlert | null>(null);
   const [silenceDur, setSilenceDur] = useState("1h");
   const [silenceComment, setSilenceComment] = useState("");
-  const [busy, setBusy] = useState(false);
 
-  const load = useCallback(() => {
-    setLoading(true);
-    api.monitoringAlerts()
-      .then(setAlerts)
-      .catch(e => setError(e.message))
-      .finally(() => setLoading(false));
-  }, []);
-
-  // Intentional: initial fetch on mount (load is a stable useCallback).
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { load(); }, [load]);
-
-  useEvents((ev: BusEvent) => {
-    if (ev.type === "monitoring.alert.firing" || ev.type === "monitoring.alert.resolved") load();
+  const { data: alerts = [], isLoading, error, refetch } = useQuery({
+    queryKey: ["am-alerts"],
+    queryFn: api.monitoringAlerts,
   });
 
-  const doSilence = async () => {
+  useEvents((ev: BusEvent) => {
+    if (ev.type === "monitoring.alert.firing" || ev.type === "monitoring.alert.resolved") {
+      refreshUnlessSaving(qc, ["am-alerts"]);
+    }
+  });
+
+  const silence = useOptimisticList<AmAlert, { alert: AmAlert; body: object }>({
+    queryKey: ["am-alerts"],
+    itemId: (a) => a.fingerprint,
+    request: ({ body }) => api.createSilence(body),
+    edit: ({ alert }) => (a) =>
+      a.fingerprint === alert.fingerprint ? { ...a, status: { ...a.status, state: "suppressed" } } : a,
+    alsoRefresh: [["am-silences"]],
+    failed: ({ alert }) => `Could not silence "${alert.labels.alertname ?? "alert"}"`,
+    // Cleared only once saved, so a failed attempt can be retried as typed.
+    onSuccess: () => setSilenceComment(""),
+  });
+
+  const doSilence = () => {
     if (!silencing) return;
-    setBusy(true);
     const durs: Record<string, number> = { "30m": 30, "1h": 60, "4h": 240, "custom": 60 };
     const mins = durs[silenceDur] ?? 60;
     const now = new Date();
@@ -45,28 +50,24 @@ export function MonitoringAlertsTab() {
     const matchers = Object.entries(silencing.labels).map(([name, value]) => ({
       name, value, isRegex: false, isEqual: true,
     }));
-    try {
-      await api.createSilence({
+    silence.mutate({
+      alert: silencing,
+      body: {
         matchers,
         startsAt: now.toISOString(),
         endsAt: end.toISOString(),
         createdBy: "serverhub",
         comment: silenceComment || `Silenced via ServerHub for ${silenceDur}`,
-      });
-      setSilencing(null);
-      setSilenceComment("");
-    } catch (e: unknown) {
-      alert((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+      },
+    });
+    setSilencing(null);
   };
 
-  if (loading) return <div className="text-muted dark:text-fog text-[13px]">Loading…</div>;
+  if (isLoading) return <div className="text-muted dark:text-fog text-[13px]">Loading…</div>;
   if (error) return (
     <div className="bg-paper dark:bg-abyss border border-line dark:border-edge rounded-xl px-4 py-6 text-center">
       <div className="text-brick font-medium mb-1">Alertmanager unavailable</div>
-      <div className="text-muted dark:text-fog text-[13px]">{error}</div>
+      <div className="text-muted dark:text-fog text-[13px]">{error.message}</div>
     </div>
   );
 
@@ -79,7 +80,7 @@ export function MonitoringAlertsTab() {
         <div className="font-mono text-[12px] text-muted dark:text-fog">
           {firing.length} firing · {suppressed.length} suppressed · {alerts.length} total
         </div>
-        <button onClick={load} className="inline-flex items-center gap-1.5 text-[12px] text-muted dark:text-fog hover:text-ink dark:hover:text-bone cursor-pointer bg-transparent border-0">
+        <button onClick={() => void refetch()} className="inline-flex items-center gap-1.5 text-[12px] text-muted dark:text-fog hover:text-ink dark:hover:text-bone cursor-pointer bg-transparent border-0">
           <RefreshCw size={13} /> Refresh
         </button>
       </div>
@@ -160,8 +161,8 @@ export function MonitoringAlertsTab() {
           </div>
           <div className="flex gap-2 justify-end mt-4">
             <button onClick={() => setSilencing(null)} className="px-4 py-2 text-[13px] rounded-lg border border-line dark:border-edge bg-white dark:bg-panel cursor-pointer">Cancel</button>
-            <button onClick={doSilence} disabled={busy} className="px-4 py-2 text-[13px] rounded-lg bg-accent-deep dark:bg-ember text-white dark:text-black cursor-pointer disabled:opacity-50">
-              {busy ? "Creating…" : "Create silence"}
+            <button onClick={doSilence} className="px-4 py-2 text-[13px] rounded-lg bg-accent-deep dark:bg-ember text-white dark:text-black cursor-pointer">
+              Create silence
             </button>
           </div>
         </Modal>

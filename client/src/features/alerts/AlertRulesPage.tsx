@@ -112,9 +112,9 @@ export function AlertRulesPage() {
             rule={r}
             canWrite={a.canWrite}
             canDelete={a.canDelete}
-            onToggle={() => void a.toggleRule(r)}
+            onToggle={() => a.toggleRule(r)}
             onEdit={() => a.setEditing(r)}
-            onDelete={() => void a.deleteRule(r)}
+            onDelete={() => a.deleteRule(r)}
           />
         ))}
       </div>

@@ -4,6 +4,7 @@ import { Activity, Plus, RefreshCw, Trash2, ChevronDown, ChevronUp } from "lucid
 import { api } from "../../lib/api";
 import type { HealthCheck } from "../../lib/types/health";
 import { useUi } from "../../stores/store";
+import { useOptimisticList } from "../../hooks/useOptimisticList";
 import { Page } from "../../components/ui/Page";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
@@ -185,20 +186,24 @@ export function HealthChecksPage() {
     refetchInterval: 30_000,
   });
 
-  const deleteCheck = async (id: number) => {
-    if (!confirm("Delete this health check?")) return;
-    try {
-      await api.deleteHealthCheck(id);
-      pushToast("Deleted");
-      void qc.invalidateQueries({ queryKey: ["health-checks"] });
-    } catch (e) { pushToast(e instanceof Error ? e.message : "Failed", true); }
-  };
+  const toggle = useOptimisticList<HealthCheck, HealthCheck>({
+    queryKey: ["health-checks"],
+    itemId: (c) => c.id,
+    request: (check) => api.updateHealthCheck(check.id, { enabled: !check.enabled }),
+    edit: (check) => (c) => (c.id === check.id ? { ...c, enabled: !check.enabled } : c),
+    failed: (check) => `Could not turn ${check.enabled ? "off" : "on"} "${check.name}"`,
+  });
 
-  const toggleCheck = async (check: HealthCheck) => {
-    try {
-      await api.updateHealthCheck(check.id, { enabled: !check.enabled });
-      void qc.invalidateQueries({ queryKey: ["health-checks"] });
-    } catch (e) { pushToast(e instanceof Error ? e.message : "Failed", true); }
+  const removal = useOptimisticList<HealthCheck, HealthCheck>({
+    queryKey: ["health-checks"],
+    itemId: (c) => c.id,
+    request: (check) => api.deleteHealthCheck(check.id),
+    edit: (check) => (c) => (c.id === check.id ? null : c),
+    failed: (check) => `Could not delete "${check.name}"`,
+    onSuccess: () => pushToast("Deleted"),
+  });
+  const deleteCheck = (check: HealthCheck) => {
+    if (confirm("Delete this health check?")) removal.mutate(check);
   };
 
   const up = checks.filter((c) => c.status === "UP").length;
@@ -253,8 +258,8 @@ export function HealthChecksPage() {
       <div className="space-y-3">
         {checks.map((c) => (
           <CheckCard key={c.id} check={c}
-            onDelete={() => void deleteCheck(c.id)}
-            onToggle={() => void toggleCheck(c)} />
+            onDelete={() => deleteCheck(c)}
+            onToggle={() => toggle.mutate(c)} />
         ))}
       </div>
 
