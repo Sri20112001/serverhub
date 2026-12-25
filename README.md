@@ -66,7 +66,7 @@ installs it as a service (systemd on Linux, launchd on macOS).
 
 ```bash
 git clone --depth 1 https://github.com/Sri20112001/server-hub.git /tmp/server-hub
-sudo bash /tmp/server-hub/scripts/join-fleet.sh -url=http://imagesoft.in:4000 -user=admin
+sudo bash /tmp/server-hub/scripts/join-fleet.sh -url=https://imagesoft.in -user=admin
 ```
 
 The token is written to `/etc/serverhub-agent/.env` (mode `0600`) and never
@@ -131,6 +131,8 @@ WantedBy=multi-user.target
 | `ADMIN_USERNAME` | No | Default: `admin` |
 | `PORT` | No | Default: `4000` |
 | `FRONTEND_URL` | No | CORS allowed origins |
+| `TRUSTED_PROXIES` | No | Proxies allowed to set `X-Forwarded-For` (default: `127.0.0.1,::1`) |
+| `SERVERHUB_BIND` | No | Compose only: host address port 4000 listens on (default: `0.0.0.0`) |
 | `ALERT_CPU_PCT` | No | CPU alert threshold (default: 85) |
 | `ALERT_RAM_PCT` | No | RAM alert threshold (default: 90) |
 | `ALERT_DISK_PCT` | No | Disk alert threshold (default: 80) |

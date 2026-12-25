@@ -17,6 +17,8 @@ type Config struct {
 	CookieSecure  bool
 	CookieDomain  string
 	FrontendURL   string
+	// TrustedProxies may set X-Forwarded-For (IPs or CIDRs).
+	TrustedProxies []string
 	AdminUser     string
 	AdminPass     string
 	WebhookSecret string
@@ -114,6 +116,7 @@ func Load() *Config {
 		CookieSecure:    secure,
 		CookieDomain:    os.Getenv("COOKIE_DOMAIN"),
 		FrontendURL:     getenv("FRONTEND_URL", "http://localhost:5173"),
+		TrustedProxies:  splitRoots(getenv("TRUSTED_PROXIES", "127.0.0.1,::1")),
 		AdminUser:       getenv("ADMIN_USERNAME", "admin"),
 		AdminPass:       adminPass,
 		WebhookSecret:   os.Getenv("GITHUB_WEBHOOK_SECRET"),

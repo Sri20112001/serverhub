@@ -71,7 +71,9 @@ type customRule struct {
 func checkCustomRules(db *database.DB, broker *events.Broker) {
 	rows, err := db.Query(`
 		SELECT id, server_id, name, metric, operator, threshold, severity, for_sec
-		FROM alert_rules WHERE enabled=true ORDER BY id`)
+		FROM alert_rules
+		WHERE enabled=true AND (server_id IS NULL OR server_id IN (SELECT id FROM managed_servers))
+		ORDER BY id`)
 	if err != nil {
 		return
 	}

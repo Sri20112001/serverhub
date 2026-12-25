@@ -151,7 +151,8 @@ Rules:
    unknown roles denied). High-risk endpoints additionally require
    `?confirm=true`: container/project stop/restart, exec shell minting,
    snapshot restore. Every lifecycle action is audit-logged.
-4. **Logins are throttled** (5/min/IP + per-account doubling lockout) and
+4. **Logins are throttled** (5/min/IP, doubling lockout per address and account,
+   and an account-wide lockout after 100 failures) and
    lockouts are audit-logged. Access tokens live 30 minutes; 7-day refresh
    tokens rotate on each use and reuse revokes all sessions for the user.
 5. **Secrets are AES-256-GCM** at rest; the 64-char hex
@@ -164,6 +165,20 @@ Rules:
    prune/wipe API. Plan disk capacity accordingly: per-minute telemetry +
    per-request rows grow monotonically. List endpoints are paginated
    (`limit` clamped server-side); time-based partitioning is future work.
+
+### HTTPS with an existing Apache site
+
+1. Follow the steps at the top of `deploy/apache-serverhub.conf`. It sends
+   `/server-hub` to ServerHub and leaves the rest of the site alone.
+2. Check that `https://<host>/server-hub/api/auth/me` answers
+   `{"error":"unauthenticated"}`.
+3. Move agents to `SERVERHUB_URL=https://<host>` and install a mobile build that
+   uses the HTTPS address.
+4. Only then set `SERVERHUB_BIND=127.0.0.1` and redeploy, which closes port 4000
+   to the outside. Doing this earlier disconnects agents and phones.
+
+ServerHub trusts `X-Forwarded-For` only from `TRUSTED_PROXIES` (IPs or CIDRs,
+comma-separated). Change it if your proxy or Docker network uses other addresses.
 
 ## Env
 
