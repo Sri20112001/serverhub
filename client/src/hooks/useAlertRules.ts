@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useAuth, useUi } from "../stores/store";
+import { useOptimisticList } from "./useOptimisticList";
 import type { AlertRule } from "../lib/types/alerts";
 import type { RulePreset } from "../utils/alertRulePresets";
 
@@ -39,25 +40,27 @@ export function useAlertRules() {
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["alert-rules"] });
 
-  const toggleRule = async (rule: AlertRule) => {
-    try {
-      await api.updateAlertRule(rule.id, { enabled: !rule.enabled });
-      invalidate();
-    } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Failed to toggle rule", true);
-    }
-  };
+  const toggle = useOptimisticList<AlertRule, AlertRule>({
+    queryKey: ["alert-rules"],
+    itemId: (r) => r.id,
+    request: (rule) => api.updateAlertRule(rule.id, { enabled: !rule.enabled }),
+    edit: (rule) => (r) => (r.id === rule.id ? { ...r, enabled: !rule.enabled } : r),
+    failed: (rule) => `Could not turn ${rule.enabled ? "off" : "on"} "${rule.name}"`,
+  });
+  const toggleRule = (rule: AlertRule) => toggle.mutate(rule);
 
-  const deleteRule = async (rule: AlertRule) => {
+  const removal = useOptimisticList<AlertRule, AlertRule>({
+    queryKey: ["alert-rules"],
+    itemId: (r) => r.id,
+    request: (rule) => api.deleteAlertRule(rule.id),
+    edit: (rule) => (r) => (r.id === rule.id ? null : r),
+    failed: (rule) => `Could not delete rule "${rule.name}"`,
+    onSuccess: () => pushToast("Rule deleted"),
+  });
+  const deleteRule = (rule: AlertRule) => {
     if (!confirm(`Delete rule "${rule.name}"? Any active firings will resolve automatically.`))
       return;
-    try {
-      await api.deleteAlertRule(rule.id);
-      pushToast("Rule deleted");
-      invalidate();
-    } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Failed to delete rule", true);
-    }
+    removal.mutate(rule);
   };
 
   const seedDefaults = async () => {

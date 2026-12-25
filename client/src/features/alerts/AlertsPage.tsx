@@ -4,7 +4,8 @@ import { AlertTriangle, CheckCircle, RefreshCw, Server } from "lucide-react";
 import { api } from "../../lib/api";
 import type { Alert } from "../../lib/types/alerts";
 import { useEvents } from "../../lib/useEvents";
-import { useUi } from "../../stores/store";
+import { useResolveAlert } from "../../hooks/useResolveAlert";
+import { refreshUnlessSaving } from "../../hooks/useOptimisticList";
 import { Page } from "../../components/ui/Page";
 import { PageHeader } from "../../components/ui/PageHeader";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
@@ -16,22 +17,6 @@ const SEVERITY_STYLE: Record<string, string> = {
 };
 
 function AlertRow({ alert, onResolve }: { alert: Alert; onResolve: () => void }) {
-  const { pushToast } = useUi();
-  const [busy, setBusy] = useState(false);
-
-  const resolve = async () => {
-    setBusy(true);
-    try {
-      await api.resolveAlert(alert.id);
-      pushToast("Alert resolved");
-      onResolve();
-    } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Failed", true);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <div className={`flex flex-col sm:flex-row sm:items-start justify-between p-4 rounded-card border mb-3 transition-colors gap-3 ${SEVERITY_STYLE[alert.severity] ?? SEVERITY_STYLE.WARNING}`}>
       <div className="flex-1 min-w-0">
@@ -55,9 +40,8 @@ function AlertRow({ alert, onResolve }: { alert: Alert; onResolve: () => void })
       </div>
       {alert.status === "TRIGGERED" && (
         <button
-          onClick={resolve}
-          disabled={busy}
-          className="self-start sm:self-auto sm:ml-4 shrink-0 flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-black/40 border border-current hover:bg-white dark:hover:bg-black/60 shadow-sm transition-all disabled:opacity-40 cursor-pointer"
+          onClick={onResolve}
+          className="self-start sm:self-auto sm:ml-4 shrink-0 flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-black/40 border border-current hover:bg-white dark:hover:bg-black/60 shadow-sm transition-all cursor-pointer"
         >
           <CheckCircle size={13} /> Resolve
         </button>
@@ -68,6 +52,7 @@ function AlertRow({ alert, onResolve }: { alert: Alert; onResolve: () => void })
 
 export function AlertsPage() {
   const qc = useQueryClient();
+  const resolveAlert = useResolveAlert();
   const [tab, setTab] = useState<"TRIGGERED" | "RESOLVED" | "">("TRIGGERED");
 
   const { data: alerts = [], isLoading, refetch } = useQuery({
@@ -78,7 +63,7 @@ export function AlertsPage() {
 
   useEvents((ev) => {
     if (ev.type === "alert.triggered" || ev.type === "alert.resolved") {
-      void qc.invalidateQueries({ queryKey: ["alerts"] });
+      refreshUnlessSaving(qc, ["alerts"]);
     }
   });
 
@@ -171,7 +156,7 @@ export function AlertsPage() {
         <AlertRow
           key={a.id}
           alert={a}
-          onResolve={() => void qc.invalidateQueries({ queryKey: ["alerts"] })}
+          onResolve={() => resolveAlert.mutate(a)}
         />
       ))}
     </Page>
