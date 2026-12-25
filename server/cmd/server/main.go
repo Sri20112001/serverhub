@@ -181,18 +181,7 @@ func main() {
 		operator.DELETE("/services/:id", svcH.Delete)
 
 		ctrH := &handlers.ContainerHandler{DB: db, Docker: dockerClient, Broker: broker}
-		viewer.GET("/containers", ctrH.List)
-		viewer.GET("/containers/:id", ctrH.Inspect)
-		viewer.GET("/containers/:id/files", ctrH.ListFiles)
-		viewer.GET("/containers/:id/files/read", ctrH.ReadFile)
-		viewer.GET("/containers/:id/logs", ctrH.Logs)
-		viewer.GET("/containers/:id/stats", ctrH.Stats)
-		operator.POST("/containers/:id/start", ctrH.Start)
-		admin.POST("/containers/:id/stop", ctrH.Stop)
-		admin.POST("/containers/:id/restart", ctrH.Restart)
-		viewer.GET("/images", ctrH.Images)
-		viewer.GET("/volumes", ctrH.Volumes)
-		viewer.GET("/containers/stats", ctrH.StatsAll)
+		ctrH.RegisterRoutes(viewer, operator, admin)
 
 		discH := &handlers.DiscoveryHandler{DB: db, Docker: dockerClient, Cfg: cfg, Broker: broker}
 		viewer.GET("/discovery", discH.Scan)
@@ -249,12 +238,7 @@ func main() {
 		admin.POST("/containers/:id/exec", execH.Create)
 
 		backH := &handlers.BackupsHandler{DB: db, Broker: broker, Dir: backupDir()}
-		viewer.GET("/projects/:id/backups", backH.List)
-		operator.POST("/projects/:id/backups", backH.Create)
-		viewer.GET("/backups/:id", backH.Get)
-		viewer.GET("/backups/:id/download", backH.Download)
-		operator.DELETE("/backups/:id", backH.Delete)
-		operator.POST("/backups/:id/restore", backH.Restore)
+		backH.RegisterRoutes(viewer, operator, admin)
 
 		// Central log store: single place for all activity + future aggregator.
 		logsH := &handlers.LogsHandler{GDB: gdb}

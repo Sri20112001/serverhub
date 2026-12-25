@@ -25,6 +25,23 @@ type ContainerHandler struct {
 	Broker *events.Broker
 }
 
+// RegisterRoutes wires the container endpoints. Inspect and file access are
+// admin-only because container configuration and files can hold credentials.
+func (h *ContainerHandler) RegisterRoutes(viewer, operator, admin gin.IRoutes) {
+	viewer.GET("/containers", h.List)
+	viewer.GET("/containers/stats", h.StatsAll)
+	viewer.GET("/containers/:id/logs", h.Logs)
+	viewer.GET("/containers/:id/stats", h.Stats)
+	viewer.GET("/images", h.Images)
+	viewer.GET("/volumes", h.Volumes)
+	operator.POST("/containers/:id/start", h.Start)
+	admin.GET("/containers/:id", h.Inspect)
+	admin.GET("/containers/:id/files", h.ListFiles)
+	admin.GET("/containers/:id/files/read", h.ReadFile)
+	admin.POST("/containers/:id/stop", h.Stop)
+	admin.POST("/containers/:id/restart", h.Restart)
+}
+
 func dockerCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 10*time.Second)
 }
@@ -76,7 +93,17 @@ func (h *ContainerHandler) Inspect(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, info)
+	c.JSON(http.StatusOK, redactEnv(info))
+}
+
+// redactEnv drops environment variables, which commonly carry credentials.
+func redactEnv(info container.InspectResponse) container.InspectResponse {
+	if info.Config != nil {
+		cfg := *info.Config
+		cfg.Env = nil
+		info.Config = &cfg
+	}
+	return info
 }
 
 func (h *ContainerHandler) Logs(c *gin.Context) {
