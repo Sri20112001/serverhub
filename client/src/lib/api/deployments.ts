@@ -5,6 +5,7 @@ export const deploymentsApi = {
   // services & deployments
   services: (projectId: number) =>
     req<Service[]>(`/server-hub/api/projects/${projectId}/services`),
+  allServices: () => req<Service[]>("/server-hub/api/services"),
   deployments: (projectId: number) =>
     req<Deployment[]>(`/server-hub/api/projects/${projectId}/deployments`),
   deploy: (projectId: number, commitSha?: string) =>

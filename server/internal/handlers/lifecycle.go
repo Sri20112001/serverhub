@@ -50,25 +50,53 @@ func (h *ProjectLifecycle) run(c *gin.Context, action string, needConfirm bool, 
 		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%sing a project is high-risk: retry with ?confirm=true or body {\"confirm\": true}", action)})
 		return
 	}
-	code, body := h.runOne(u, pid, action, composeArgs)
+	projects, err := h.loadProjects([]int64{pid})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	code, body := h.runOne(u, pid, projects[pid], action, composeArgs)
 	c.JSON(code, body)
 }
 
+type lifecycleProject struct {
+	name, deployPath, composeFile string
+}
+
+// loadProjects reads the given projects in one query. Unknown ids are absent.
+func (h *ProjectLifecycle) loadProjects(ids []int64) (map[int64]*lifecycleProject, error) {
+	rows, err := h.DB.Query(`SELECT id, name, deployment_path, compose_file FROM projects WHERE id = ANY(?)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]*lifecycleProject{}
+	for rows.Next() {
+		var id int64
+		var p lifecycleProject
+		if err := rows.Scan(&id, &p.name, &p.deployPath, &p.composeFile); err != nil {
+			return nil, err
+		}
+		out[id] = &p
+	}
+	return out, rows.Err()
+}
+
 // runOne executes one lifecycle action. Shared by the single-project routes
-// and the bulk endpoint; responses keep the single-route shape.
-func (h *ProjectLifecycle) runOne(u string, pid int64, action string, composeArgs []string) (int, gin.H) {
-	var name, deployPath string
-	if err := h.DB.QueryRow(`SELECT name, deployment_path FROM projects WHERE id=?`, pid).Scan(&name, &deployPath); err != nil {
+// and the bulk endpoint; responses keep the single-route shape. p is nil for
+// an unknown project.
+func (h *ProjectLifecycle) runOne(u string, pid int64, p *lifecycleProject, action string, composeArgs []string) (int, gin.H) {
+	if p == nil {
 		return http.StatusNotFound, gin.H{"error": "project not found"}
 	}
+	name, deployPath := p.name, p.deployPath
 	if deployPath == "" {
 		audit.Write(h.DB, u, action, "project", strconv.FormatInt(pid, 10), "failed", "no deployment_path configured")
 		return http.StatusBadRequest, gin.H{"error": "no deployment_path configured for this project"}
 	}
 	if _, err := os.Stat(filepath.Join(deployPath, "docker-compose.yml")); err != nil {
 		// Fall back to whatever compose file the project declares.
-		var composeFile string
-		_ = h.DB.QueryRow(`SELECT compose_file FROM projects WHERE id=?`, pid).Scan(&composeFile)
+		composeFile := p.composeFile
 		if composeFile == "" {
 			composeFile = "docker-compose.yml"
 		}
@@ -177,6 +205,11 @@ func (h *ProjectLifecycle) Bulk(c *gin.Context) {
 		return
 	}
 	u, _ := middleware.CurrentUser(c)
+	projects, err := h.loadProjects(body.IDs)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	results := []gin.H{}
 	succeeded := 0
 	seen := map[int64]bool{}
@@ -185,9 +218,11 @@ func (h *ProjectLifecycle) Bulk(c *gin.Context) {
 			continue
 		}
 		seen[pid] = true
-		var name string
-		_ = h.DB.QueryRow(`SELECT name FROM projects WHERE id=?`, pid).Scan(&name)
-		code, resp := h.runOne(u, pid, body.Action, spec.args)
+		name := ""
+		if p := projects[pid]; p != nil {
+			name = p.name
+		}
+		code, resp := h.runOne(u, pid, projects[pid], body.Action, spec.args)
 		entry := gin.H{"id": pid, "name": name, "ok": code == http.StatusOK}
 		if code == http.StatusOK {
 			succeeded++

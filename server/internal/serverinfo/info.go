@@ -1,6 +1,7 @@
 package serverinfo
 
 import (
+	"sync"
 	"time"
 
 	"github.com/shirou/gopsutil/v3/cpu"
@@ -20,6 +21,12 @@ type Summary struct {
 	UptimeSec   uint64  `json:"uptimeSec"`
 	BootTime    uint64  `json:"bootTime"`
 }
+
+// LogicalCores is read once: the core count does not change while running.
+var LogicalCores = sync.OnceValue(func() int {
+	n, _ := cpu.Counts(true)
+	return n
+})
 
 func Get() Summary {
 	s := Summary{}
