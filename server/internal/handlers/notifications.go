@@ -19,25 +19,6 @@ type NotificationsHandler struct {
 	DB *database.DB
 }
 
-func notifyAll(db *database.DB) map[string]string {
-	m := map[string]string{}
-	if db == nil {
-		return m
-	}
-	rows, err := db.Query(`SELECT key, value FROM app_settings`)
-	if err != nil {
-		return m
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err == nil {
-			m[k] = v
-		}
-	}
-	return m
-}
-
 func notifyBool(m map[string]string, key string, def bool) bool {
 	v, ok := m[key]
 	if !ok {
@@ -45,12 +26,6 @@ func notifyBool(m map[string]string, key string, def bool) bool {
 	}
 	v = strings.ToLower(strings.TrimSpace(v))
 	return v == "1" || v == "true" || v == "yes" || v == "on"
-}
-
-func notifySet(db *database.DB, key, value string) error {
-	_, err := db.Exec(`INSERT INTO app_settings (key, value) VALUES (?,?)
-		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
-	return err
 }
 
 type notifyView struct {
@@ -84,7 +59,11 @@ type notifyView struct {
 
 // GET /server-hub/api/settings/notifications
 func (h *NotificationsHandler) Get(c *gin.Context) {
-	m := notifyAll(h.DB)
+	m, err := h.DB.Settings()
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 	var v notifyView
 	v.Enabled = notifyBool(m, notify.KeyEnabled, false)
 	v.Events.DeployFailed = notifyBool(m, notify.KeyOnDeploy, true)
@@ -146,61 +125,47 @@ func (h *NotificationsHandler) Update(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request"})
 		return
 	}
-	setBool := func(key string, v *bool) error {
-		if v == nil {
-			return nil
-		}
-		val := "false"
-		if *v {
-			val = "true"
-		}
-		return notifySet(h.DB, key, val)
-	}
-	setStr := func(key, v string) error {
-		return notifySet(h.DB, key, strings.TrimSpace(v))
-	}
-	for _, fn := range []func() error{
-		func() error { return setBool(notify.KeyEnabled, body.Enabled) },
-		func() error { return setBool(notify.KeyOnDeploy, body.Events.DeployFailed) },
-		func() error { return setBool(notify.KeyOnThreshold, body.Events.Threshold) },
-		func() error { return setBool(notify.KeyOnBackup, body.Events.BackupFailed) },
-		func() error { return setBool(notify.KeyOnProject, body.Events.ProjectFailed) },
-		func() error { return setBool(notify.KeyTgEnabled, body.Telegram.Enabled) },
-		func() error { return setBool(notify.KeyPushEnabled, body.Push.Enabled) },
-		func() error { return setStr(notify.KeyTgChat, body.Telegram.ChatID) },
-		func() error { return setBool(notify.KeySmtpEnabled, body.Email.Enabled) },
-		func() error { return setStr(notify.KeySmtpHost, body.Email.Host) },
-		func() error { return setStr(notify.KeySmtpUser, body.Email.Username) },
-		func() error { return setStr(notify.KeySmtpFrom, body.Email.From) },
-		func() error { return setStr(notify.KeySmtpTo, body.Email.To) },
-		func() error { return setBool(notify.KeySmtpTLS, body.Email.TLS) },
-	} {
-		if err := fn(); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-	}
-	if strings.TrimSpace(body.Email.Port) != "" {
-		if _, err := strconv.Atoi(strings.TrimSpace(body.Email.Port)); err != nil {
+	port := strings.TrimSpace(body.Email.Port)
+	if port != "" {
+		if _, err := strconv.Atoi(port); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "smtp port must be numeric"})
 			return
 		}
-		if err := setStr(notify.KeySmtpPort, body.Email.Port); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
+	}
+	values := map[string]string{
+		notify.KeyTgChat:   strings.TrimSpace(body.Telegram.ChatID),
+		notify.KeySmtpHost: strings.TrimSpace(body.Email.Host),
+		notify.KeySmtpUser: strings.TrimSpace(body.Email.Username),
+		notify.KeySmtpFrom: strings.TrimSpace(body.Email.From),
+		notify.KeySmtpTo:   strings.TrimSpace(body.Email.To),
+	}
+	for key, v := range map[string]*bool{
+		notify.KeyEnabled:     body.Enabled,
+		notify.KeyOnDeploy:    body.Events.DeployFailed,
+		notify.KeyOnThreshold: body.Events.Threshold,
+		notify.KeyOnBackup:    body.Events.BackupFailed,
+		notify.KeyOnProject:   body.Events.ProjectFailed,
+		notify.KeyTgEnabled:   body.Telegram.Enabled,
+		notify.KeyPushEnabled: body.Push.Enabled,
+		notify.KeySmtpEnabled: body.Email.Enabled,
+		notify.KeySmtpTLS:     body.Email.TLS,
+	} {
+		if v != nil {
+			values[key] = strconv.FormatBool(*v)
 		}
+	}
+	if port != "" {
+		values[notify.KeySmtpPort] = port
 	}
 	if body.Telegram.Token != "" {
-		if err := notifySet(h.DB, notify.KeyTgToken, notify.EncryptSecret(body.Telegram.Token)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
+		values[notify.KeyTgToken] = notify.EncryptSecret(body.Telegram.Token)
 	}
 	if body.Email.Password != "" {
-		if err := notifySet(h.DB, notify.KeySmtpPass, notify.EncryptSecret(body.Email.Password)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
+		values[notify.KeySmtpPass] = notify.EncryptSecret(body.Email.Password)
+	}
+	if err := h.DB.SaveSettings(values); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
 	}
 	u, _ := middleware.CurrentUser(c)
 	audit.Write(h.DB, u, "update", "notification-settings", "", "ok", "")
