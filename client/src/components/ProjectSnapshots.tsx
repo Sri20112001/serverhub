@@ -3,9 +3,11 @@ import { api } from "../lib/api";
 import { Kicker } from "./ui/Kicker";
 import { EmptyState } from "./ui/EmptyState";
 import type { ProjectDetails } from "../hooks/useProjectDetails";
+import { useAuth } from "../stores/store";
 
 // Snapshots card: create, download, restore and delete deployment backups.
 export function ProjectSnapshots({ d }: { d: ProjectDetails }) {
+  const isAdmin = useAuth((s) => s.user?.role === "admin");
   return (
     <div className="bg-white dark:bg-panel border border-line dark:border-edge rounded-card p-4 sm:p-5 mt-4">
       <div className="flex flex-col min-[420px]:flex-row min-[420px]:items-center gap-2 min-[420px]:justify-between mb-2.5">
@@ -44,14 +46,16 @@ export function ProjectSnapshots({ d }: { d: ProjectDetails }) {
                 </div>
               </div>
               <span className="flex items-center gap-2 flex-wrap">
-                <a
-                  href={api.downloadBackupUrl(b.id)}
-                  download
-                  className="inline-flex items-center gap-2 rounded-input text-[13px] font-medium px-4 py-2 cursor-pointer border border-transparent whitespace-nowrap transition-colors duration-150 bg-white dark:bg-panel border-line dark:border-edge text-ink dark:text-bone hover:bg-paper dark:hover:bg-emboss px-3 py-1.5 text-xs"
-                  aria-label={`Download snapshot ${b.id}`}
-                >
-                  <Download size={12} />
-                </a>
+                {isAdmin && (
+                  <a
+                    href={api.downloadBackupUrl(b.id)}
+                    download
+                    className="inline-flex items-center gap-2 rounded-input text-[13px] font-medium px-4 py-2 cursor-pointer border border-transparent whitespace-nowrap transition-colors duration-150 bg-white dark:bg-panel border-line dark:border-edge text-ink dark:text-bone hover:bg-paper dark:hover:bg-emboss px-3 py-1.5 text-xs"
+                    aria-label={`Download snapshot ${b.id}`}
+                  >
+                    <Download size={12} />
+                  </a>
+                )}
                 <button
                   className="inline-flex items-center gap-2 rounded-input text-[13px] font-medium px-4 py-2 cursor-pointer border border-transparent whitespace-nowrap transition-colors duration-150 disabled:opacity-55 disabled:cursor-not-allowed bg-white dark:bg-panel border-line dark:border-edge text-ink dark:text-bone hover:bg-paper dark:hover:bg-emboss px-3 py-1.5 text-xs"
                   disabled={d.busy}

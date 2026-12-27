@@ -72,12 +72,10 @@ func (h *ContainerHandler) ListFiles(c *gin.Context) {
 		return
 	}
 
-	// Exec `ls -lap` to list directory contents
-	cmd := fmt.Sprintf(`ls -lap -- "%s" 2>/dev/null || ls -la -- "%s"`, dirPath, dirPath)
 	execResp, err := raw.ContainerExecCreate(ctx, id, container.ExecOptions{
 		AttachStdout: true,
 		AttachStderr: true,
-		Cmd:          []string{"sh", "-c", cmd},
+		Cmd:          listDirCmd(dirPath),
 	})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -176,6 +174,11 @@ func (h *ContainerHandler) ReadFile(c *gin.Context) {
 	c.JSON(http.StatusNotFound, gin.H{"error": "file not found in archive"})
 }
 
+// listDirCmd passes the path as a plain argument, with no shell involved.
+func listDirCmd(dirPath string) []string {
+	return []string{"ls", "-la", "--", dirPath}
+}
+
 func parseLsOutput(output, parentDir string) []ContainerFileEntry {
 	lines := strings.Split(output, "\n")
 	var entries []ContainerFileEntry
@@ -196,9 +199,6 @@ func parseLsOutput(output, parentDir string) []ContainerFileEntry {
 		size, _ := strconv.ParseInt(fields[4], 10, 64)
 		modTime := fmt.Sprintf("%s %s %s", fields[5], fields[6], fields[7])
 		name := strings.Join(fields[8:], " ")
-
-		// Trim trailing slash added by -p
-		name = strings.TrimSuffix(name, "/")
 
 		// Ignore . and ..
 		if name == "." || name == ".." || name == "" {

@@ -14,7 +14,8 @@ import (
 //	operator — viewer + routine mutations: projects/services, deploys,
 //	           backups, secret values (upsert), discovery imports.
 //	admin    — operator + destructive & privileged operations: container
-//	           stop/restart, exec shells, secret rotate/delete/reveal,
+//	           stop/restart, inspect, files and exec shells, backup
+//	           downloads, secret rotate/delete/reveal,
 //	           notification settings, user management.
 //
 // Unknown or empty roles are denied everywhere (fail closed).

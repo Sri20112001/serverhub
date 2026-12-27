@@ -47,14 +47,15 @@ Roles (viewer < operator < admin):
 ```text
 viewer   read-only: dashboards, telemetry, logs, metadata
 operator viewer + projects/services, deploys, rollbacks, backups, secret upsert, discovery imports
-admin    operator + container/project stop/restart, exec shells, secret rotate/delete/reveal,
+admin    operator + container/project stop/restart, container inspect/files, exec shells,
+         backup downloads, secret rotate/delete/reveal,
          notification settings, user management
 ```
 
 ```text
 GET/POST /server-hub/api/projects            GET/PUT/DELETE /server-hub/api/projects/:id
 GET/POST /server-hub/api/projects/:id/services   PUT/DELETE /server-hub/api/services/:id
-GET /server-hub/api/containers  GET /server-hub/api/containers/:id  GET /server-hub/api/containers/:id/logs?tail=200&follow=1  GET /server-hub/api/containers/:id/stats
+GET /server-hub/api/containers  GET /server-hub/api/containers/:id (admin, env vars omitted)  GET /server-hub/api/containers/:id/logs?tail=200&follow=1  GET /server-hub/api/containers/:id/stats
 POST /server-hub/api/containers/:id/start
 POST /server-hub/api/containers/:id/stop?confirm=true      (high-risk, confirmation required)
 POST /server-hub/api/containers/:id/restart?confirm=true   (high-risk, confirmation required)

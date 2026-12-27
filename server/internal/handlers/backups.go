@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -42,6 +43,17 @@ type backupRow struct {
 	SizeBytes int64  `json:"sizeBytes"`
 	Status    string `json:"status"`
 	CreatedAt string `json:"createdAt"`
+}
+
+// RegisterRoutes wires the backup endpoints. Download is admin-only because a
+// snapshot contains the whole deployment directory, including any .env files.
+func (h *BackupsHandler) RegisterRoutes(viewer, operator, admin gin.IRoutes) {
+	viewer.GET("/projects/:id/backups", h.List)
+	viewer.GET("/backups/:id", h.Get)
+	operator.POST("/projects/:id/backups", h.Create)
+	operator.DELETE("/backups/:id", h.Delete)
+	operator.POST("/backups/:id/restore", h.Restore)
+	admin.GET("/backups/:id/download", h.Download)
 }
 
 func (h *BackupsHandler) dir() string {
@@ -205,12 +217,31 @@ func (h *BackupsHandler) Download(c *gin.Context) {
 		c.JSON(http.StatusConflict, gin.H{"error": "backup not available (status=" + status + ")"})
 		return
 	}
+	f, err := os.Open(path)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "backup archive is missing from disk"})
+		return
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "backup archive is unreadable"})
+		return
+	}
+	defer gz.Close()
 	filename := sanitize(name) + "-" + strconv.FormatInt(id, 10) + ".zip"
 	c.Header("Content-Disposition", `attachment; filename="`+filename+`"`)
 	c.Header("Content-Type", "application/zip")
 	zw := zip.NewWriter(c.Writer)
-	_ = writeZip(zw, path)
-	_ = zw.Close()
+	if err := writeZip(zw, tar.NewReader(gz)); err != nil {
+		// Headers are already sent. Leaving the zip unfinished makes it fail
+		// to open, rather than pass for a complete backup.
+		log.Printf("backup %d download failed: %v", id, err)
+		return
+	}
+	if err := zw.Close(); err != nil {
+		log.Printf("backup %d download failed: %v", id, err)
+	}
 }
 
 // GET /server-hub/api/backups/:id — one backup's metadata.
@@ -313,39 +344,47 @@ func (h *BackupsHandler) Restore(c *gin.Context) {
 	c.JSON(http.StatusAccepted, gin.H{"ok": true, "operationId": op.ID, "backupId": id})
 }
 
-func writeZip(zw *zip.Writer, srcDir string) error {
-	return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil || path == srcDir {
+// writeZip converts a .tar.gz snapshot stream into zip entries.
+func writeZip(zw *zip.Writer, tr *tar.Reader) error {
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
 			return nil
 		}
-		rel, err := filepath.Rel(srcDir, path)
 		if err != nil {
-			return nil
+			return err
 		}
-		rel = filepath.ToSlash(rel)
-		info, err := d.Info()
+		zh, err := zip.FileInfoHeader(hdr.FileInfo())
 		if err != nil {
-			return nil
+			return err
 		}
-		if info.IsDir() {
-			_, _ = zw.Create(rel + "/")
-			return nil
+		zh.Name = strings.TrimSuffix(hdr.Name, "/")
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			zh.Name += "/"
+			if _, err := zw.CreateHeader(zh); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			// Zip stores a symlink's target as the entry's content.
+			w, err := zw.CreateHeader(zh)
+			if err != nil {
+				return err
+			}
+			if _, err := io.WriteString(w, hdr.Linkname); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			zh.Method = zip.Deflate
+			w, err := zw.CreateHeader(zh)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(w, tr); err != nil {
+				return err
+			}
 		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		w, err := zw.Create(rel)
-		if err != nil {
-			return nil
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return nil
-		}
-		_, _ = io.Copy(w, f)
-		f.Close()
-		return nil
-	})
+	}
 }
 
 func sanitize(s string) string {
