@@ -9,17 +9,25 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
+	"serverhub/internal/alerting"
 	"serverhub/internal/database"
 	"serverhub/internal/events"
+	"serverhub/internal/notify"
 )
 
-const runInterval = 30 * time.Second
+// tick is how often due checks are looked for; each check has its own interval.
+const tick = 5 * time.Second
+
+// running holds the ids of probes in flight, so a probe slower than the tick
+// is not started twice.
+var running sync.Map
 
 func StartLoop(db *database.DB, broker *events.Broker) {
 	go func() {
-		t := time.NewTicker(runInterval)
+		t := time.NewTicker(tick)
 		defer t.Stop()
 		runAll(db, broker)
 		for range t.C {
@@ -29,42 +37,81 @@ func StartLoop(db *database.DB, broker *events.Broker) {
 }
 
 func runAll(db *database.DB, broker *events.Broker) {
-	rows, err := db.Query(`SELECT id, type, target, timeout, expected_status FROM health_checks WHERE enabled=true`)
+	rows, err := db.Query(`
+		SELECT id, name, type, target, timeout, expected_status, status, server_id
+		FROM health_checks
+		WHERE enabled=true AND (last_checked_at IS NULL
+		   OR last_checked_at <= NOW() - (interval * INTERVAL '1 second'))`)
 	if err != nil {
 		log.Printf("healthcheck: query: %v", err)
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id uint
-		var typ, target string
-		var timeout, expectedStatus int
-		if err := rows.Scan(&id, &typ, &target, &timeout, &expectedStatus); err != nil {
+		var ck check
+		if err := rows.Scan(&ck.id, &ck.name, &ck.typ, &ck.target, &ck.timeout,
+			&ck.expectedStatus, &ck.prevStatus, &ck.serverID); err != nil {
+			log.Printf("healthcheck: scan: %v", err)
 			continue
 		}
-		go probe(db, broker, id, typ, target, timeout, expectedStatus)
+		if _, busy := running.LoadOrStore(ck.id, true); busy {
+			continue
+		}
+		go func() {
+			defer running.Delete(ck.id)
+			probe(db, broker, ck)
+		}()
 	}
 }
 
-func probe(db *database.DB, broker *events.Broker, id uint, typ, target string, timeout, expectedStatus int) {
+type check struct {
+	id                      uint
+	name, typ, target       string
+	timeout, expectedStatus int
+	prevStatus              string
+	serverID                *uint
+}
+
+func probe(db *database.DB, broker *events.Broker, ck check) {
 	start := time.Now()
-	status, errMsg := runProbe(typ, target, timeout, expectedStatus)
+	status, errMsg := runProbe(ck.typ, ck.target, ck.timeout, ck.expectedStatus)
 	ms := time.Since(start).Milliseconds()
 	now := time.Now().UTC()
 
 	_, _ = db.Exec(`
 		INSERT INTO health_check_results (health_check_id, timestamp, status, response_time_ms, error)
-		VALUES ($1,$2,$3,$4,$5)`, id, now, status, ms, errMsg)
+		VALUES ($1,$2,$3,$4,$5)`, ck.id, now, status, ms, errMsg)
 
 	_, _ = db.Exec(`
 		UPDATE health_checks SET status=$1, response_time_ms=$2, last_checked_at=$3, updated_at=$3
-		WHERE id=$4`, status, ms, now, id)
+		WHERE id=$4`, status, ms, now, ck.id)
+
+	if title := transition(ck.name, ck.prevStatus, status); title != "" {
+		body := ck.target
+		if errMsg != "" {
+			body += ": " + errMsg
+		}
+		alerting.NotifyAllUsers(db, ck.serverID, title, body, "alert")
+		notify.Send(db, notify.EventThreshold, title, body)
+	}
 
 	if broker != nil {
 		broker.Publish("healthcheck.result", map[string]interface{}{
-			"id": id, "status": status, "responseTimeMs": ms,
+			"id": ck.id, "status": status, "responseTimeMs": ms,
 		})
 	}
+}
+
+// transition returns the notification title for a status change, or "" when
+// there is nothing to report.
+func transition(name, prev, status string) string {
+	switch {
+	case status == "DOWN" && prev != "DOWN":
+		return "Health check failed: " + name
+	case status == "UP" && prev == "DOWN":
+		return "Health check recovered: " + name
+	}
+	return ""
 }
 
 func runProbe(typ, target string, timeout, expectedStatus int) (status, errMsg string) {

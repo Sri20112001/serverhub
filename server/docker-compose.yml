@@ -107,7 +107,9 @@ services:
     container_name: serverhub
     restart: unless-stopped
     ports:
-      - "4000:4000"
+      # Set SERVERHUB_BIND=127.0.0.1 once the HTTPS proxy works and every agent
+      # and mobile app uses the HTTPS address (see server/README.md).
+      - "${SERVERHUB_BIND:-0.0.0.0}:4000:4000"
     volumes:
       - ./data:/app/data
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -126,10 +128,13 @@ services:
       SERVERHUB_ENCRYPTION_KEY: ${SERVERHUB_ENCRYPTION_KEY}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
-      FRONTEND_URL: ${FRONTEND_URL:-https://imagesoft.in/server-hub}
+      FRONTEND_URL: ${FRONTEND_URL:-https://imagesoft.in}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
       HEALTH_CHECK_INTERVAL_SEC: "60"
-      COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      # Only applied to requests that arrived over HTTPS.
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+      # The host's reverse proxy reaches the container through a Docker gateway.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12}
       SCAN_ROOTS: ${SCAN_ROOTS:-/srv/apps,/var/www}
       BACKUP_DIR: /app/data/backups
       # Prebuilt agent binaries baked into the image by server/Dockerfile.

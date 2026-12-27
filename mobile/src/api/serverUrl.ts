@@ -8,7 +8,7 @@ export function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, "");
 }
 
-/** Production API base URL (hardcoded HTTP endpoint). */
+/** Production API base URL (hardcoded HTTPS endpoint). */
 export function defaultBaseUrl(): string {
   return normalizeUrl(DEFAULT_API_BASE);
 }

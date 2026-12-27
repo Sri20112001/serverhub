@@ -1,8 +1,8 @@
 import axios from "axios";
 import { storage } from "../utils/storage";
 
-// Hardcoded production base API URL using HTTP (no dynamic switching).
-export const API_BASE = "http://imagesoft.in:4000";
+// Hardcoded production base API URL (no dynamic switching).
+export const API_BASE = "https://imagesoft.in";
 export const DEFAULT_API_BASE = API_BASE;
 
 export const TOKEN_KEY = "serverhub_token";

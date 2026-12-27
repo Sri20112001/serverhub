@@ -36,10 +36,22 @@ func StartLoop(db *database.DB, broker *events.Broker, th Thresholds) {
 }
 
 func runChecks(db *database.DB, broker *events.Broker, th Thresholds) error {
+	resolveDeletedServers(db)
 	checkOffline(db, broker)
 	checkMetricThresholds(db, broker, th)
 	checkCustomRules(db, broker)
 	return nil
+}
+
+// resolveDeletedServers closes alerts whose server has been removed; no later
+// sample can ever resolve them.
+func resolveDeletedServers(db *database.DB) {
+	if _, err := db.Exec(`
+		UPDATE alerts SET status='RESOLVED', resolved_at=NOW()
+		WHERE status='TRIGGERED' AND server_id IS NOT NULL
+		  AND server_id NOT IN (SELECT id FROM managed_servers)`); err != nil {
+		log.Printf("alerting: resolve deleted servers: %v", err)
+	}
 }
 
 func checkOffline(db *database.DB, broker *events.Broker) {
@@ -79,7 +91,8 @@ func checkOffline(db *database.DB, broker *events.Broker) {
 func checkMetricThresholds(db *database.DB, broker *events.Broker, th Thresholds) {
 	rows, err := db.Query(`
 		SELECT DISTINCT ON (server_id) server_id, cpu_usage, memory_usage, disk_usage
-		FROM server_metrics ORDER BY server_id, timestamp DESC`)
+		FROM server_metrics WHERE server_id IN (SELECT id FROM managed_servers)
+		ORDER BY server_id, timestamp DESC`)
 	if err != nil {
 		return
 	}
@@ -133,7 +146,7 @@ func fireAlert(db *database.DB, broker *events.Broker, serverID uint, condition 
 		return
 	}
 	title := severity + ": " + message
-	notifyAllUsers(db, serverID, title, message, "alert")
+	NotifyAllUsers(db, &serverID, title, message, "alert")
 	// External channels (Telegram/email/push) fan out only when the admin
 	// enabled them in notification settings; per-event toggles still apply.
 	notify.Send(db, notify.EventThreshold, title, message)
@@ -159,7 +172,8 @@ func resolveAlert(db *database.DB, broker *events.Broker, serverID uint, conditi
 	}
 }
 
-func notifyAllUsers(db *database.DB, serverID uint, title, body, category string) {
+// NotifyAllUsers adds an in-app notification for every user.
+func NotifyAllUsers(db *database.DB, serverID *uint, title, body, category string) {
 	rows, err := db.Query(`SELECT username FROM users`)
 	if err != nil {
 		return
