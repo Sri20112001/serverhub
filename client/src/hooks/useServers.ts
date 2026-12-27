@@ -35,7 +35,11 @@ export function useServers(setOnline: (v: boolean) => void) {
     if (isError) setOnline(false);
   }, [isSuccess, isError, setOnline]);
 
-  const { data: groups = [] } = useQuery({ queryKey: ["server-groups"], queryFn: api.serverGroups });
+  const { data: groups = [] } = useQuery({
+    queryKey: ["server-groups"],
+    queryFn: api.serverGroups,
+    staleTime: 5 * 60_000,
+  });
 
   // Live updates via SSE
   useEvents((ev) => {

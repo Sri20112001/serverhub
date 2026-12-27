@@ -6,6 +6,7 @@ package handlers
 // resolving, notifications, and SSE keep working unchanged.
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -310,25 +311,21 @@ func SeedDefaultRules(db *database.DB, creator string) (int, error) {
 	if creator == "" {
 		creator = "system"
 	}
-	seeded := 0
-	for _, r := range DefaultRuleSpecs {
-		var count int
-		if err := db.QueryRow(`SELECT COUNT(*) FROM alert_rules WHERE name=$1 AND server_id IS NULL`, r.Name).Scan(&count); err != nil {
-			return seeded, err
-		}
-		if count > 0 {
-			continue
-		}
-		_, err := db.Exec(`
-			INSERT INTO alert_rules (server_id,name,metric,operator,threshold,severity,for_sec,enabled,created_by,created_at,updated_at)
-			VALUES (NULL,$1,$2,$3,$4,$5,$6,true,$7,NOW(),NOW())`,
-			r.Name, r.Metric, r.Operator, r.Threshold, r.Severity, r.ForSec, creator)
-		if err != nil {
-			return seeded, err
-		}
-		seeded++
+	specs, err := json.Marshal(DefaultRuleSpecs)
+	if err != nil {
+		return 0, err
 	}
-	return seeded, nil
+	res, err := db.Exec(`
+		INSERT INTO alert_rules (server_id,name,metric,operator,threshold,severity,for_sec,enabled,created_by,created_at,updated_at)
+		SELECT NULL, d.name, d.metric, d.operator, d.threshold, d.severity, d."forSec", true, $2, NOW(), NOW()
+		FROM json_to_recordset($1::json) AS d(
+			name text, metric text, operator text, threshold numeric, severity text, "forSec" int)
+		WHERE NOT EXISTS (SELECT 1 FROM alert_rules r WHERE r.name = d.name AND r.server_id IS NULL)`, string(specs), creator)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
 }
 
 func (h *AlertRulesHandler) Seed(c *gin.Context) {

@@ -52,7 +52,17 @@ func (h *ServiceHandler) ListByProject(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid project id"})
 		return
 	}
-	rows, err := h.DB.Query(`SELECT id,project_id,name,type,container_name,internal_port,host_port,health_url,docker_service_name,status,last_health,last_health_at,response_time_ms FROM services WHERE project_id=? ORDER BY name`, pid)
+	h.list(c, `WHERE project_id=? ORDER BY name`, pid)
+}
+
+// ListAll returns the services of every project, so that overview pages need
+// one request instead of one per project.
+func (h *ServiceHandler) ListAll(c *gin.Context) {
+	h.list(c, `ORDER BY project_id, name`)
+}
+
+func (h *ServiceHandler) list(c *gin.Context, clause string, args ...any) {
+	rows, err := h.DB.Query(`SELECT id,project_id,name,type,container_name,internal_port,host_port,health_url,docker_service_name,status,last_health,last_health_at,response_time_ms FROM services `+clause, args...)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

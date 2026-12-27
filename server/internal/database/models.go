@@ -40,7 +40,7 @@ type Service struct {
 	ID                uint   `gorm:"primaryKey;autoIncrement" json:"id"`
 	ProjectID         uint   `gorm:"not null;uniqueIndex:idx_services_proj_name" json:"projectId"`
 	Name              string `gorm:"not null;uniqueIndex:idx_services_proj_name" json:"name"`
-	Type              string `gorm:"not null;default:other" json:"type"`
+	Type              string `gorm:"not null;default:other;index" json:"type"`
 	ContainerName     string `gorm:"not null;default:''" json:"containerName"`
 	InternalPort      *int   `json:"internalPort"`
 	HostPort          *int   `json:"hostPort"`
@@ -55,8 +55,8 @@ type Service struct {
 func (Service) TableName() string { return "services" }
 
 type Deployment struct {
-	ID          uint      `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProjectID   uint      `gorm:"not null;index" json:"projectId"`
+	ID          uint      `gorm:"primaryKey;autoIncrement;index:idx_deployments_project_recent,priority:2" json:"id"`
+	ProjectID   uint      `gorm:"not null;index:idx_deployments_project_recent,priority:1" json:"projectId"`
 	CommitSHA   string    `gorm:"not null;default:''" json:"commitSha"`
 	Branch      string    `gorm:"not null;default:''" json:"branch"`
 	Trigger     string    `gorm:"not null;default:manual" json:"trigger"`
@@ -126,8 +126,8 @@ type Operation struct {
 func (Operation) TableName() string { return "operations" }
 
 type Backup struct {
-	ID        uint      `gorm:"primaryKey;autoIncrement" json:"id"`
-	ProjectID uint      `gorm:"not null;index" json:"projectId"`
+	ID        uint      `gorm:"primaryKey;autoIncrement;index:idx_backups_project_recent,priority:2" json:"id"`
+	ProjectID uint      `gorm:"not null;index:idx_backups_project_recent,priority:1" json:"projectId"`
 	Kind      string    `gorm:"not null;default:snapshot" json:"kind"`
 	Path      string    `gorm:"not null" json:"-"`
 	SizeBytes int64     `gorm:"not null;default:0" json:"sizeBytes"`
@@ -280,13 +280,13 @@ func (ServerMetric) TableName() string { return "server_metrics" }
 // Alert is a threshold-triggered alert with TRIGGERED/RESOLVED state machine.
 type Alert struct {
 	ID          uint       `gorm:"primaryKey;autoIncrement" json:"id"`
-	ServerID    *uint      `gorm:"index" json:"serverId"`
-	Condition   string     `gorm:"not null" json:"condition"`
+	ServerID    *uint      `gorm:"index;index:idx_alerts_open,priority:1,where:status = 'TRIGGERED'" json:"serverId"`
+	Condition   string     `gorm:"not null;index:idx_alerts_open,priority:2" json:"condition"`
 	Threshold   float64    `gorm:"not null;default:0" json:"threshold"`
 	Severity    string     `gorm:"not null;default:WARNING" json:"severity"`
-	Status      string     `gorm:"not null;default:TRIGGERED;index" json:"status"`
+	Status      string     `gorm:"not null;default:TRIGGERED;index:idx_alerts_status_recent,priority:1" json:"status"`
 	Message     string     `gorm:"not null;default:''" json:"message"`
-	TriggeredAt time.Time  `gorm:"index;default:CURRENT_TIMESTAMP" json:"triggeredAt"`
+	TriggeredAt time.Time  `gorm:"index;index:idx_alerts_status_recent,priority:2;default:CURRENT_TIMESTAMP" json:"triggeredAt"`
 	ResolvedAt  *time.Time `json:"resolvedAt"`
 }
 
@@ -316,14 +316,14 @@ func (AlertRule) TableName() string { return "alert_rules" }
 // InAppNotification is the in-app notification center entry.
 type InAppNotification struct {
 	ID        uint      `gorm:"primaryKey;autoIncrement" json:"id"`
-	Username  string    `gorm:"index;not null" json:"username"`
+	Username  string    `gorm:"not null;index:idx_notifications_user_recent,priority:1" json:"username"`
 	Title     string    `gorm:"not null" json:"title"`
 	Body      string    `gorm:"not null;default:''" json:"body"`
 	Category  string    `gorm:"not null;default:system" json:"category"`
 	Read      bool      `gorm:"not null;default:false" json:"read"`
 	ServerID  *uint     `gorm:"index" json:"serverId"`
 	AlertID   *uint     `gorm:"index" json:"alertId"`
-	CreatedAt time.Time `gorm:"index;default:CURRENT_TIMESTAMP" json:"createdAt"`
+	CreatedAt time.Time `gorm:"index;index:idx_notifications_user_recent,priority:2;default:CURRENT_TIMESTAMP" json:"createdAt"`
 }
 
 func (InAppNotification) TableName() string { return "in_app_notifications" }
@@ -347,14 +347,14 @@ func (PushToken) TableName() string { return "push_tokens" }
 // auth, backups) lands here with a level + source + optional project link.
 type AppLog struct {
 	ID         uint      `gorm:"primaryKey;autoIncrement" json:"id"`
-	Timestamp  time.Time `gorm:"index;not null" json:"timestamp"`
-	Level      string    `gorm:"index;not null;default:INFO" json:"level"` // DEBUG|INFO|WARN|ERROR
-	Source     string    `gorm:"index;not null" json:"source"`             // api|deploy|health|auth|backup|discovery|system
+	Timestamp  time.Time `gorm:"index;index:idx_app_logs_level_recent,priority:2;index:idx_app_logs_source_recent,priority:2;index:idx_app_logs_project_recent,priority:2;not null" json:"timestamp"`
+	Level      string    `gorm:"index:idx_app_logs_level_recent,priority:1;not null;default:INFO" json:"level"` // DEBUG|INFO|WARN|ERROR
+	Source     string    `gorm:"index:idx_app_logs_source_recent,priority:1;not null" json:"source"`             // api|deploy|health|auth|backup|discovery|system
 	Actor      string    `gorm:"index;default:''" json:"actor"`
 	Action     string    `gorm:"index;default:''" json:"action"`
 	Resource   string    `gorm:"default:''" json:"resource"`
 	ResourceID string    `gorm:"default:''" json:"resourceId"`
-	ProjectID  *uint     `gorm:"index" json:"projectId"`
+	ProjectID  *uint     `gorm:"index:idx_app_logs_project_recent,priority:1" json:"projectId"`
 	Message    string    `gorm:"not null" json:"message"`
 	Metadata   string    `gorm:"default:''" json:"metadata"` // JSON string (text column, kept for existing installs)
 	RequestID  string    `gorm:"index;default:''" json:"requestId"`

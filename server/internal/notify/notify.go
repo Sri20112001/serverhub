@@ -80,20 +80,12 @@ func eventKey(event string) string {
 }
 
 func settings(db *database.DB) map[string]string {
-	m := map[string]string{}
 	if db == nil {
-		return m
+		return nil
 	}
-	rows, err := db.Query(`SELECT key, value FROM app_settings`)
+	m, err := db.Settings()
 	if err != nil {
-		return m
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k, v string
-		if err := rows.Scan(&k, &v); err == nil {
-			m[k] = v
-		}
+		applog.Warn(db.GDB, "system", "notify: read settings: "+err.Error())
 	}
 	return m
 }
@@ -209,6 +201,12 @@ func sendPush(db *database.DB, title, text string) error {
 	if len(tokens) == 0 {
 		return nil
 	}
+	var dead []string
+	defer func() {
+		if len(dead) > 0 {
+			_, _ = db.Exec(`DELETE FROM push_tokens WHERE token = ANY($1)`, dead)
+		}
+	}()
 	client := &http.Client{Timeout: 15 * time.Second}
 	for _, chunk := range chunkTokens(tokens, 100) {
 		payload, _ := json.Marshal(map[string]any{
@@ -244,7 +242,7 @@ func sendPush(db *database.DB, title, text string) error {
 		for i, r := range receipts.Data {
 			if r.Status == "error" && r.Details != nil &&
 				r.Details.Error == "DeviceNotRegistered" && i < len(chunk) {
-				_, _ = db.Exec(`DELETE FROM push_tokens WHERE token=$1`, chunk[i])
+				dead = append(dead, chunk[i])
 			}
 		}
 	}

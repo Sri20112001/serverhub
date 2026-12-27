@@ -17,6 +17,7 @@ import { ProjectDrawer } from "../../components/ProjectDrawer";
 import { ShipCard } from "../../components/ShipCard";
 import { ShipTable } from "../../components/ShipTable";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { groupByProject } from "../../utils/services";
 
 type BulkAction = "start" | "stop" | "restart";
 
@@ -69,17 +70,7 @@ export function FleetPage({ setOnline }: { setOnline: (v: boolean) => void }) {
       const dash = await api.dashboard();
       setData(dash);
       setOnline(true);
-      const entries = await Promise.all(
-        dash.projects.map(async (p) => {
-          try {
-            const s = await api.services(p.id);
-            return [p.id, s] as const;
-          } catch {
-            return [p.id, []] as const;
-          }
-        }),
-      );
-      setServicesByProject(Object.fromEntries(entries));
+      setServicesByProject(groupByProject(await api.allServices().catch(() => [])));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setOnline(true);

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"serverhub/internal/audit"
@@ -46,18 +47,19 @@ func transition(db *database.DB, broker *events.Broker, resource, id, name, befo
 	}
 }
 
+type item struct {
+	id     int64
+	name   string
+	url    string
+	before string
+}
+
 func check(db *database.DB, broker *events.Broker) {
 	client := &http.Client{Timeout: 8 * time.Second}
 	// Services
 	rows, err := db.Query(`SELECT id, name, health_url, last_health FROM services WHERE health_url <> ''`)
 	if err != nil {
 		return
-	}
-	type item struct {
-		id     int64
-		name   string
-		url    string
-		before string
 	}
 	var svcs []item
 	for rows.Next() {
@@ -67,11 +69,16 @@ func check(db *database.DB, broker *events.Broker) {
 		}
 	}
 	rows.Close()
-	for _, s := range svcs {
-		state, rt := probe(client, s.url)
-		_, _ = db.Exec(`UPDATE services SET status=?, last_health=?, last_health_at=CURRENT_TIMESTAMP, response_time_ms=? WHERE id=?`,
-			state, state, rt, s.id)
-		transition(db, broker, "service", strconv.FormatInt(s.id, 10), s.name, s.before, state)
+	ids, states, times := probeAll(client, svcs)
+	if _, err := db.Exec(`
+		UPDATE services SET status=r.state, last_health=r.state,
+			last_health_at=CURRENT_TIMESTAMP, response_time_ms=r.ms
+		FROM unnest(?::bigint[], ?::text[], ?::bigint[]) AS r(id, state, ms)
+		WHERE services.id=r.id`, ids, states, times); err != nil {
+		log.Printf("health: update services: %v", err)
+	}
+	for i, s := range svcs {
+		transition(db, broker, "service", strconv.FormatInt(s.id, 10), s.name, s.before, states[i])
 	}
 	// Projects with their own health_url
 	prows, err := db.Query(`SELECT id, name, health_url, status FROM projects WHERE health_url <> ''`)
@@ -86,10 +93,15 @@ func check(db *database.DB, broker *events.Broker) {
 		}
 	}
 	prows.Close()
-	for _, p := range projs {
-		state, _ := probe(client, p.url)
-		_, _ = db.Exec(`UPDATE projects SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, state, p.id)
-		transition(db, broker, "project", strconv.FormatInt(p.id, 10), p.name, p.before, state)
+	ids, states, _ = probeAll(client, projs)
+	if _, err := db.Exec(`
+		UPDATE projects SET status=r.state, updated_at=CURRENT_TIMESTAMP
+		FROM unnest(?::bigint[], ?::text[]) AS r(id, state)
+		WHERE projects.id=r.id`, ids, states); err != nil {
+		log.Printf("health: update projects: %v", err)
+	}
+	for i, p := range projs {
+		transition(db, broker, "project", strconv.FormatInt(p.id, 10), p.name, p.before, states[i])
 	}
 	// Snapshot aggregate statuses before recomputing them.
 	before := map[int64]string{}
@@ -129,7 +141,32 @@ func check(db *database.DB, broker *events.Broker) {
 		}
 		arows.Close()
 	}
-	_ = log.Default()
+}
+
+// maxProbes bounds how many health URLs are requested at the same time.
+const maxProbes = 8
+
+// probeAll probes every item and returns ids, states and response times in
+// item order, ready for one bulk UPDATE. Probes run side by side so that one
+// slow target does not hold up the status of the others.
+func probeAll(client *http.Client, items []item) (ids []int64, states []string, ms []int64) {
+	ids = make([]int64, len(items))
+	states = make([]string, len(items))
+	ms = make([]int64, len(items))
+	slots := make(chan struct{}, maxProbes)
+	var wg sync.WaitGroup
+	for i, it := range items {
+		ids[i] = it.id
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			states[i], ms[i] = probe(client, it.url)
+			<-slots
+		}()
+	}
+	wg.Wait()
+	return ids, states, ms
 }
 
 func probe(client *http.Client, url string) (string, int64) {

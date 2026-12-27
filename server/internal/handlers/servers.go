@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"serverhub/internal/audit"
+	"serverhub/internal/cache"
 	"serverhub/internal/database"
 	"serverhub/internal/events"
 	"serverhub/internal/middleware"
@@ -31,10 +32,10 @@ func (h *ServersHandler) List(c *gin.Context) {
 		       s.ram_total,s.disk_total,s.status,s.agent_status,s.last_heartbeat,s.group_id,s.created_at,s.updated_at,
 		       m.cpu_usage, m.memory_usage, m.disk_usage
 		FROM managed_servers s
-		LEFT JOIN (
-			SELECT DISTINCT ON (server_id) server_id, cpu_usage, memory_usage, disk_usage
-			FROM server_metrics ORDER BY server_id, timestamp DESC
-		) m ON m.server_id = s.id
+		LEFT JOIN LATERAL (
+			SELECT cpu_usage, memory_usage, disk_usage FROM server_metrics
+			WHERE server_id = s.id ORDER BY timestamp DESC LIMIT 1
+		) m ON true
 		ORDER BY s.name`)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -62,10 +63,10 @@ func (h *ServersHandler) Get(c *gin.Context) {
 		       s.ram_total,s.disk_total,s.status,s.agent_status,s.last_heartbeat,s.group_id,s.created_at,s.updated_at,
 		       m.cpu_usage, m.memory_usage, m.disk_usage
 		FROM managed_servers s
-		LEFT JOIN (
-			SELECT DISTINCT ON (server_id) server_id, cpu_usage, memory_usage, disk_usage
-			FROM server_metrics WHERE server_id=$1 ORDER BY server_id, timestamp DESC
-		) m ON m.server_id = s.id
+		LEFT JOIN LATERAL (
+			SELECT cpu_usage, memory_usage, disk_usage FROM server_metrics
+			WHERE server_id = s.id ORDER BY timestamp DESC LIMIT 1
+		) m ON true
 		WHERE s.id=$1`, id)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -413,13 +414,23 @@ func (h *ServersHandler) LatestMetrics(c *gin.Context) {
 
 type ServerGroupsHandler struct {
 	DB *database.DB
+
+	groups cache.Value[[]gin.H]
 }
 
 func (h *ServerGroupsHandler) List(c *gin.Context) {
-	rows, err := h.DB.Query(`SELECT id,name,description,created_at FROM server_groups ORDER BY name`)
+	out, err := h.groups.Get(h.load)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+func (h *ServerGroupsHandler) load() ([]gin.H, error) {
+	rows, err := h.DB.Query(`SELECT id,name,description,created_at FROM server_groups ORDER BY name`)
+	if err != nil {
+		return nil, err
 	}
 	defer rows.Close()
 	out := []gin.H{}
@@ -427,11 +438,12 @@ func (h *ServerGroupsHandler) List(c *gin.Context) {
 		var id uint
 		var name, desc string
 		var createdAt time.Time
-		if err := rows.Scan(&id, &name, &desc, &createdAt); err == nil {
-			out = append(out, gin.H{"id": id, "name": name, "description": desc, "createdAt": createdAt})
+		if err := rows.Scan(&id, &name, &desc, &createdAt); err != nil {
+			return nil, err
 		}
+		out = append(out, gin.H{"id": id, "name": name, "description": desc, "createdAt": createdAt})
 	}
-	c.JSON(http.StatusOK, out)
+	return out, rows.Err()
 }
 
 func (h *ServerGroupsHandler) Create(c *gin.Context) {
@@ -445,6 +457,7 @@ func (h *ServerGroupsHandler) Create(c *gin.Context) {
 	}
 	id, err := h.DB.InsertID(`INSERT INTO server_groups (name,description,created_at) VALUES ($1,$2,NOW())`,
 		body.Name, body.Description)
+	h.groups.Invalidate()
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -460,6 +473,7 @@ func (h *ServerGroupsHandler) Delete(c *gin.Context) {
 	}
 	_, _ = h.DB.Exec(`UPDATE managed_servers SET group_id=NULL WHERE group_id=$1`, id)
 	_, _ = h.DB.Exec(`DELETE FROM server_groups WHERE id=$1`, id)
+	h.groups.Invalidate()
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 
@@ -560,7 +574,7 @@ func (h *NotificationsInAppHandler) MarkRead(c *gin.Context) {
 
 func (h *NotificationsInAppHandler) MarkAllRead(c *gin.Context) {
 	u, _ := middleware.CurrentUser(c)
-	_, _ = h.DB.Exec(`UPDATE in_app_notifications SET read=true WHERE username=$1`, u)
+	_, _ = h.DB.Exec(`UPDATE in_app_notifications SET read=true WHERE username=$1 AND NOT read`, u)
 	c.JSON(http.StatusOK, gin.H{"ok": true})
 }
 

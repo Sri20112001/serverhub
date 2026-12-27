@@ -371,8 +371,7 @@ func summarizeStats(body []byte) (containerStat, bool) {
 
 // ServerRates augments the summary with cores and live net rates.
 func (h *SystemHandler) serverRates() (cores int, rxRate, txRate float64) {
-	info := serverinfo.GetDetail()
-	cores = info.CPU.LogicalCores
+	cores = serverinfo.LogicalCores()
 	rows, err := h.DB.Query(`SELECT net_rx, net_tx, ts FROM server_snapshots ORDER BY ts DESC LIMIT 2`)
 	if err != nil {
 		return cores, 0, 0

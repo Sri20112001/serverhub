@@ -91,16 +91,32 @@ func (h *DiscoveryHandler) scanFS() []scanfs.FoundProject {
 		roots = h.Cfg.ScanRoots
 	}
 	found := scanfs.Scan(roots)
+	names, paths := h.registeredProjects()
 	for i := range found {
-		var id int64
-		err := h.DB.QueryRow(`SELECT id FROM projects WHERE name=? OR deployment_path=?`,
-			found[i].Name, found[i].Path).Scan(&id)
-		found[i].Registered = err == nil
+		found[i].Registered = names[found[i].Name] || paths[found[i].Path]
 	}
 	if found == nil {
 		found = []scanfs.FoundProject{}
 	}
 	return found
+}
+
+// registeredProjects returns the names and deployment paths already in the
+// fleet, so a scan can be compared against them without a query per find.
+func (h *DiscoveryHandler) registeredProjects() (names, paths map[string]bool) {
+	names, paths = map[string]bool{}, map[string]bool{}
+	rows, err := h.DB.Query(`SELECT name, deployment_path FROM projects`)
+	if err != nil {
+		return names, paths
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, path string
+		if err := rows.Scan(&name, &path); err == nil {
+			names[name], paths[path] = true, true
+		}
+	}
+	return names, paths
 }
 
 // scanDocker groups live containers by compose project.
@@ -175,11 +191,10 @@ func (h *DiscoveryHandler) scanDocker() []discoveredProject {
 		})
 	}
 	out := make([]discoveredProject, 0, len(order))
+	names, _ := h.registeredProjects()
 	for _, key := range order {
 		g := groups[key]
-		var id int64
-		err := h.DB.QueryRow(`SELECT id FROM projects WHERE name=?`, g.Name).Scan(&id)
-		g.Registered = err == nil
+		g.Registered = names[g.Name]
 		out = append(out, *g)
 	}
 	return out
@@ -197,12 +212,41 @@ func (h *DiscoveryHandler) Import(c *gin.Context) {
 	}
 	name := strings.TrimSpace(body.Name)
 	u, _ := middleware.CurrentUser(c)
-	res, code, errMsg := h.importProject(u, name, true)
-	if errMsg != "" {
-		c.JSON(code, gin.H{"error": errMsg})
+	// Re-run the scan server-side so the client can't inject arbitrary rows.
+	// Filesystem finds are tried first (exact path match wins on servers
+	// where compose labels and directory names agree).
+	var found *discoveredProject
+	if fp := h.detectFS(name); fp != nil {
+		found = projectFromFS(*fp)
+	} else {
+		var err error
+		if found, err = h.detect(name); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
+			return
+		}
+		if found == nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "no such project in the shipyard scan"})
+			return
+		}
+	}
+	pid, added, err := h.importProject(u, found)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, res)
+	if h.Broker != nil {
+		h.Broker.Publish("discovery.completed", map[string]interface{}{
+			"projectId": pid, "project": name, "servicesAdded": added,
+		})
+	}
+	var branch, env, deployPath, composeFile, status string
+	_ = h.DB.QueryRow(`SELECT branch,environment,deployment_path,compose_file,status FROM projects WHERE id=?`, pid).
+		Scan(&branch, &env, &deployPath, &composeFile, &status)
+	c.JSON(http.StatusOK, gin.H{
+		"id": pid, "name": name, "branch": branch, "environment": env,
+		"deploymentPath": deployPath, "composeFile": composeFile,
+		"status": status, "servicesAdded": added,
+	})
 }
 
 // POST /server-hub/api/discovery/import-all — import every unregistered
@@ -211,33 +255,44 @@ func (h *DiscoveryHandler) Import(c *gin.Context) {
 // Idempotent: already-registered projects are skipped.
 func (h *DiscoveryHandler) ImportAll(c *gin.Context) {
 	u, _ := middleware.CurrentUser(c)
+	// One scan serves every import below. Filesystem finds win over Docker
+	// groups of the same name, as in Import.
+	fromFS := map[string]*discoveredProject{}
+	fsProjects := h.scanFS()
+	for _, f := range fsProjects {
+		if fromFS[f.Name] == nil {
+			fromFS[f.Name] = projectFromFS(f)
+		}
+	}
 	seen := map[string]bool{}
-	var names []string
+	var pending []*discoveredProject
 	for _, g := range h.scanDocker() {
 		if !g.Registered && !seen[g.Name] {
 			seen[g.Name] = true
-			names = append(names, g.Name)
+			if f := fromFS[g.Name]; f != nil {
+				pending = append(pending, f)
+			} else {
+				pending = append(pending, &g)
+			}
 		}
 	}
-	for _, f := range h.scanFS() {
+	for _, f := range fsProjects {
 		if !f.Registered && !seen[f.Name] {
 			seen[f.Name] = true
-			names = append(names, f.Name)
+			pending = append(pending, fromFS[f.Name])
 		}
 	}
 	imported := []gin.H{}
 	failed := []gin.H{}
 	total := 0
-	for _, n := range names {
-		res, code, errMsg := h.importProject(u, n, false)
-		if errMsg != "" {
-			failed = append(failed, gin.H{"name": n, "error": errMsg, "code": code})
+	for _, p := range pending {
+		pid, added, err := h.importProject(u, p)
+		if err != nil {
+			failed = append(failed, gin.H{"name": p.Name, "error": err.Error(), "code": http.StatusInternalServerError})
 			continue
 		}
-		imported = append(imported, gin.H{"id": res["id"], "name": n, "servicesAdded": res["servicesAdded"]})
-		if v, ok := res["servicesAdded"].(int); ok {
-			total += v
-		}
+		imported = append(imported, gin.H{"id": pid, "name": p.Name, "servicesAdded": added})
+		total += added
 	}
 	// No broker event here: the caller (dashboard auto-sync) toasts from the
 	// response and reloads directly, so a broadcast would double-notify.
@@ -247,91 +302,66 @@ func (h *DiscoveryHandler) ImportAll(c *gin.Context) {
 	})
 }
 
-// importProject runs the shared single-project import: re-run the scan
-// server-side so the client can't inject arbitrary rows, then create the
-// project + missing service rows. Returns the response payload, or a status
-// code + error message on failure.
-func (h *DiscoveryHandler) importProject(actor, name string, publish bool) (gin.H, int, string) {
-	// Filesystem finds are tried first (exact path match wins on servers
-	// where compose labels and directory names agree).
-	var deployPath, composeFile string
-	var services []discoveredService
-	if fp := h.detectFS(name); fp != nil {
-		deployPath, composeFile = fp.Path, fp.ComposeFile
-		if composeFile == "" {
-			composeFile = "docker-compose.yml"
-		}
-		if fp.ComposeFile != "" {
-			for _, s := range scanfs.ParseComposeServices(filepath.Join(fp.Path, fp.ComposeFile)) {
-				services = append(services, discoveredService{Name: s, Type: guessType(s, "")})
-			}
-		}
-		if len(services) == 0 {
-			svcType := "other"
-			for _, st := range fp.Stack {
-				stLow := strings.ToLower(st)
-				if strings.Contains(stLow, "web") || strings.Contains(stLow, "html") ||
-					strings.Contains(stLow, "react") || strings.Contains(stLow, "vue") ||
-					strings.Contains(stLow, "php") || strings.Contains(stLow, "vite") ||
-					strings.Contains(stLow, "next") || strings.Contains(stLow, "wordpress") ||
-					strings.Contains(stLow, "laravel") {
-					svcType = "frontend"
-					break
-				}
-			}
-			services = append(services, discoveredService{Name: name, Type: svcType})
-		}
+// projectFromFS turns a filesystem find into an importable project, taking
+// its services from the compose file or, without one, from the stack.
+func projectFromFS(fp scanfs.FoundProject) *discoveredProject {
+	p := &discoveredProject{Name: fp.Name, DeploymentPath: fp.Path, ComposeFile: fp.ComposeFile}
+	if fp.ComposeFile == "" {
+		p.ComposeFile = "docker-compose.yml"
 	} else {
-		detected, err := h.detect(name)
-		if err != nil {
-			return nil, http.StatusServiceUnavailable, err.Error()
+		for _, s := range scanfs.ParseComposeServices(filepath.Join(fp.Path, fp.ComposeFile)) {
+			p.Services = append(p.Services, discoveredService{Name: s, Type: guessType(s, "")})
 		}
-		if detected == nil {
-			return nil, http.StatusNotFound, "no such project in the shipyard scan"
-		}
-		deployPath, composeFile, services = detected.DeploymentPath, detected.ComposeFile, detected.Services
 	}
+	if len(p.Services) == 0 {
+		svcType := "other"
+		for _, st := range fp.Stack {
+			stLow := strings.ToLower(st)
+			if strings.Contains(stLow, "web") || strings.Contains(stLow, "html") ||
+				strings.Contains(stLow, "react") || strings.Contains(stLow, "vue") ||
+				strings.Contains(stLow, "php") || strings.Contains(stLow, "vite") ||
+				strings.Contains(stLow, "next") || strings.Contains(stLow, "wordpress") ||
+				strings.Contains(stLow, "laravel") {
+				svcType = "frontend"
+				break
+			}
+		}
+		p.Services = append(p.Services, discoveredService{Name: fp.Name, Type: svcType})
+	}
+	return p
+}
 
-	var pid int64
-	err := h.DB.QueryRow(`SELECT id FROM projects WHERE name=?`, name).Scan(&pid)
+// importProject creates the project unless its name is taken, then adds its
+// missing services. It returns the project id and how many services it added.
+func (h *DiscoveryHandler) importProject(actor string, p *discoveredProject) (pid int64, added int, err error) {
+	err = h.DB.QueryRow(`SELECT id FROM projects WHERE name=?`, p.Name).Scan(&pid)
 	if err != nil {
-		newID, err := h.DB.InsertID(`INSERT INTO projects (name,branch,environment,deployment_path,compose_file,status)
+		pid, err = h.DB.InsertID(`INSERT INTO projects (name,branch,environment,deployment_path,compose_file,status)
 			VALUES (?, 'main', 'production', ?, ?, 'unknown')`,
-			name, deployPath, composeFile)
+			p.Name, p.DeploymentPath, p.ComposeFile)
 		if err != nil {
-			return nil, http.StatusInternalServerError, err.Error()
+			return 0, 0, err
 		}
-		pid = newID
-		audit.Write(h.DB, actor, "import", "project", strconv.FormatInt(pid, 10), "ok", name)
+		audit.Write(h.DB, actor, "import", "project", strconv.FormatInt(pid, 10), "ok", p.Name)
 	}
-	added := 0
-	for _, s := range services {
-		var sid int64
-		err := h.DB.QueryRow(`SELECT id FROM services WHERE project_id=? AND name=?`, pid, s.Name).Scan(&sid)
-		if err == nil {
-			continue
-		}
-		_, err = h.DB.Exec(`INSERT INTO services (project_id,name,type,container_name,status)
-			VALUES (?,?,?,?,'unknown')`, pid, s.Name, s.Type, s.Container)
-		if err == nil {
-			added++
-		}
+	var names, types, containers []string
+	for _, s := range p.Services {
+		names = append(names, s.Name)
+		types = append(types, s.Type)
+		containers = append(containers, s.Container)
 	}
+	res, err := h.DB.Exec(`INSERT INTO services (project_id,name,type,container_name,status)
+		SELECT ?::bigint, name, type, container, 'unknown'
+		FROM unnest(?::text[], ?::text[], ?::text[]) AS s(name, type, container)
+		ON CONFLICT DO NOTHING`, pid, names, types, containers)
+	if err != nil {
+		return 0, 0, err
+	}
+	n, _ := res.RowsAffected()
+	added = int(n)
 	audit.Write(h.DB, actor, "import", "services", strconv.FormatInt(pid, 10), "ok",
 		strconv.Itoa(added)+" added")
-	if publish && h.Broker != nil {
-		h.Broker.Publish("discovery.completed", map[string]interface{}{
-			"projectId": pid, "project": name, "servicesAdded": added,
-		})
-	}
-	var branch, env, status string
-	_ = h.DB.QueryRow(`SELECT branch,environment,deployment_path,compose_file,status FROM projects WHERE id=?`, pid).
-		Scan(&branch, &env, &deployPath, &composeFile, &status)
-	return gin.H{
-		"id": pid, "name": name, "branch": branch, "environment": env,
-		"deploymentPath": deployPath, "composeFile": composeFile,
-		"status": status, "servicesAdded": added,
-	}, http.StatusOK, ""
+	return pid, added, nil
 }
 
 func (h *DiscoveryHandler) detectFS(name string) *scanfs.FoundProject {

@@ -565,8 +565,7 @@ func (h *DatabasesHandler) Register(c *gin.Context) {
 		svcType = "cache"
 	}
 	u, _ := middleware.CurrentUser(c)
-	registered := []gin.H{}
-	skipped := []string{}
+	var names []string
 	seenNames := map[string]bool{}
 	for _, name := range body.Databases {
 		name = strings.TrimSpace(name)
@@ -574,32 +573,64 @@ func (h *DatabasesHandler) Register(c *gin.Context) {
 			continue
 		}
 		seenNames[name] = true
-		var rid int64
-		if err := h.DB.QueryRow(`SELECT id FROM db_registrations WHERE server_key=? AND database=?`, key, name).Scan(&rid); err == nil {
-			skipped = append(skipped, name)
-			continue
-		}
-		var sid int64
-		if err := h.DB.QueryRow(`SELECT id FROM services WHERE project_id=? AND name=?`, body.ProjectID, name).Scan(&sid); err != nil {
-			newID, err := h.DB.InsertID(`INSERT INTO services (project_id,name,type,container_name,status)
-				VALUES (?,?,?,?,'unknown')`, body.ProjectID, name, svcType, t.Container)
-			if err != nil {
-				skipped = append(skipped, name)
-				continue
-			}
-			sid = newID
+		names = append(names, name)
+	}
+	created, serviceIDs, err := h.registerDatabases(key, body.ProjectID, svcType, t.Container, names)
+	if err != nil {
+		c.JSON(500, gin.H{"error": err.Error()})
+		return
+	}
+	registered := []gin.H{}
+	skipped := []string{}
+	for _, name := range names {
+		if sid, ok := created[name]; ok {
 			audit.Write(h.DB, u, "create", "service", strconv.FormatInt(sid, 10), "ok", name)
 		}
-		if _, err := h.DB.Exec(`INSERT INTO db_registrations (server_key,database,project_id,service_id) VALUES (?,?,?,?)
-			ON CONFLICT(server_key, database) DO NOTHING`, key, name, body.ProjectID, sid); err != nil {
+		if sid, ok := serviceIDs[name]; ok {
+			registered = append(registered, gin.H{"database": name, "serviceId": sid})
+		} else {
 			skipped = append(skipped, name)
-			continue
 		}
-		registered = append(registered, gin.H{"database": name, "serviceId": sid})
 	}
 	audit.Write(h.DB, u, "register-databases", "database", key, "ok",
 		"project="+strconv.FormatInt(body.ProjectID, 10)+" count="+strconv.Itoa(len(registered)))
 	c.JSON(200, gin.H{"ok": true, "registered": registered, "skipped": skipped})
+}
+
+// registerDatabases links the databases that are not registered yet to a
+// service of the project, creating missing services. It returns the ids of the
+// services it created and of every newly registered database, both by name.
+func (h *DatabasesHandler) registerDatabases(key string, projectID int64, svcType, container string, names []string) (created, registered map[string]int64, err error) {
+	byName := func(query string, args ...any) (map[string]int64, error) {
+		rows, err := h.DB.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		m := map[string]int64{}
+		for rows.Next() {
+			var name string
+			var id int64
+			if err := rows.Scan(&name, &id); err != nil {
+				return nil, err
+			}
+			m[name] = id
+		}
+		return m, rows.Err()
+	}
+	created, err = byName(`INSERT INTO services (project_id,name,type,container_name,status)
+		SELECT ?::bigint, name, ?, ?, 'unknown' FROM unnest(?::text[]) AS name
+		WHERE NOT EXISTS (SELECT 1 FROM db_registrations WHERE server_key=? AND database=name)
+		ON CONFLICT DO NOTHING RETURNING name, id`,
+		projectID, svcType, container, names, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	registered, err = byName(`INSERT INTO db_registrations (server_key,database,project_id,service_id)
+		SELECT ?, name, project_id, id FROM services WHERE project_id=? AND name = ANY(?)
+		ON CONFLICT(server_key, database) DO NOTHING RETURNING database, service_id`,
+		key, projectID, names)
+	return created, registered, err
 }
 
 // savedCreds returns the stored username/password for a server target.

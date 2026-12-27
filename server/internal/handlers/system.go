@@ -55,11 +55,11 @@ func isSafeHealthURL(raw string) error {
 // GET /api/health — overall rollup for the dashboard.
 func (h *SystemHandler) Health(c *gin.Context) {
 	var projects, services, running, healthy, degraded, down int
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&projects)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM services`).Scan(&services)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM services WHERE status='HEALTHY'`).Scan(&healthy)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM services WHERE status='DEGRADED'`).Scan(&degraded)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM services WHERE status='DOWN'`).Scan(&down)
+	_ = h.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM projects), COUNT(*),
+		COUNT(*) FILTER (WHERE status='HEALTHY'),
+		COUNT(*) FILTER (WHERE status='DEGRADED'),
+		COUNT(*) FILTER (WHERE status='DOWN')
+		FROM services`).Scan(&projects, &services, &healthy, &degraded, &down)
 	if h.Docker.Available() {
 		ctx, cancel := dockerCtx()
 		defer cancel()
@@ -163,9 +163,9 @@ func (h *SystemHandler) ProjectHealth(c *gin.Context) {
 func (h *SystemHandler) Server(c *gin.Context) {
 	info := serverinfo.Get()
 	var projects, services, deployments int
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&projects)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM services`).Scan(&services)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM deployments`).Scan(&deployments)
+	_ = h.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM projects),
+		(SELECT COUNT(*) FROM services), (SELECT COUNT(*) FROM deployments)`).
+		Scan(&projects, &services, &deployments)
 	containers := -1
 	running := -1
 	if h.Docker.Available() {
@@ -196,12 +196,12 @@ func (h *SystemHandler) Server(c *gin.Context) {
 // GET /api/dashboard — single-call overview for the frontend.
 func (h *SystemHandler) Dashboard(c *gin.Context) {
 	var projects, services, deploymentsCount, healthy, degraded, down int
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM projects`).Scan(&projects)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM services`).Scan(&services)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM deployments`).Scan(&deploymentsCount)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM projects WHERE status='healthy' OR status='HEALTHY'`).Scan(&healthy)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM projects WHERE status='degraded' OR status='DEGRADED'`).Scan(&degraded)
-	_ = h.DB.QueryRow(`SELECT COUNT(*) FROM projects WHERE status='down' OR status='DOWN'`).Scan(&down)
+	_ = h.DB.QueryRow(`SELECT COUNT(*),
+		(SELECT COUNT(*) FROM services), (SELECT COUNT(*) FROM deployments),
+		COUNT(*) FILTER (WHERE status IN ('healthy','HEALTHY')),
+		COUNT(*) FILTER (WHERE status IN ('degraded','DEGRADED')),
+		COUNT(*) FILTER (WHERE status IN ('down','DOWN'))
+		FROM projects`).Scan(&projects, &services, &deploymentsCount, &healthy, &degraded, &down)
 
 	rows, _ := h.DB.Query(`SELECT id,name,description,repository,branch,environment,deployment_path,compose_file,gateway_prefix,health_url,status,created_at,updated_at FROM projects ORDER BY name`)
 	plist := []models.Project{}

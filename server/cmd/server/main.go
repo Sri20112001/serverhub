@@ -170,6 +170,7 @@ func main() {
 		operator.DELETE("/projects/:id", projH.Delete)
 
 		svcH := &handlers.ServiceHandler{DB: db}
+		viewer.GET("/services", svcH.ListAll)
 		viewer.GET("/projects/:id/services", svcH.ListByProject)
 		operator.POST("/projects/:id/services", svcH.Create)
 		operator.PUT("/services/:id", svcH.Update)

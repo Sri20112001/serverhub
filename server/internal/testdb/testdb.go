@@ -11,14 +11,17 @@
 package testdb
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"net/url"
 	"os"
+	"sync/atomic"
 	"testing"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 
 	"serverhub/internal/database"
 )
@@ -96,6 +99,55 @@ func Open(t *testing.T) *database.DB {
 		_, _ = drop.Exec(`DROP DATABASE "` + name + `"`)
 	})
 	return db
+}
+
+// dsnOf returns the DSN of the test database db points at.
+func dsnOf(t *testing.T, db *database.DB) string {
+	t.Helper()
+	var name string
+	if err := db.QueryRow(`SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	return dsnWithDatabase(baseDSN(), name)
+}
+
+// Reopen runs the startup schema steps again on db, like a server restart.
+func Reopen(t *testing.T, db *database.DB) {
+	t.Helper()
+	again, err := database.OpenDatabase(dsnOf(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = again.Close()
+}
+
+type queryCounter struct{ n atomic.Int64 }
+
+func (q *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	q.n.Add(1)
+	return ctx
+}
+
+func (q *queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// CountQueries returns how many statements fn sends through db.SQL (and so
+// db.Exec, db.Query and db.QueryRow). Queries made through GORM do not count.
+func CountQueries(t *testing.T, db *database.DB, fn func()) int {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(dsnOf(t, db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter := &queryCounter{}
+	cfg.Tracer = counter
+	counted, plain := stdlib.OpenDB(*cfg), db.SQL
+	db.SQL = counted
+	defer func() {
+		db.SQL = plain
+		_ = counted.Close()
+	}()
+	fn()
+	return int(counter.n.Load())
 }
 
 func randHex(n int) string {

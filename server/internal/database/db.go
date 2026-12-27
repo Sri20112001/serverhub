@@ -8,6 +8,8 @@ import (
 
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+
+	"serverhub/internal/cache"
 )
 
 // DB is the Postgres handle used across ServerHub. GORM is the ORM
@@ -17,10 +19,41 @@ import (
 type DB struct {
 	GDB *gorm.DB
 	SQL *sql.DB
+
+	settings cache.Value[map[string]string]
+}
+
+// entities lists every table ServerHub owns, in creation order.
+var entities = []any{
+	&User{},
+	&Project{},
+	&Service{},
+	&Deployment{},
+	&Secret{},
+	&GatewayRoute{},
+	&AuditLog{},
+	&Operation{},
+	&Backup{},
+	&ServerSnapshot{},
+	&AppLog{},
+	&DbServer{},
+	&DbRegistration{},
+	&AppSetting{},
+	&RefreshToken{},
+	&ServerGroup{},
+	&ManagedServer{},
+	&AgentToken{},
+	&ServerMetric{},
+	&Alert{},
+	&AlertRule{},
+	&InAppNotification{},
+	&PushToken{},
+	&HealthCheck{},
+	&HealthCheckResult{},
 }
 
 // OpenDatabase opens the Postgres store at databaseURL (required) and
-// ensures schema plus append-only log triggers. There is no embedded
+// ensures schema, append-only log triggers and indexes. There is no embedded
 // fallback: DATABASE_URL must be set.
 func OpenDatabase(databaseURL string) (*DB, error) {
 	if databaseURL == "" {
@@ -33,33 +66,7 @@ func OpenDatabase(databaseURL string) (*DB, error) {
 		return nil, fmt.Errorf("open postgres: %w", err)
 	}
 	// Create missing tables only — never rebuild existing ones.
-	for _, m := range []any{
-		&User{},
-		&Project{},
-		&Service{},
-		&Deployment{},
-		&Secret{},
-		&GatewayRoute{},
-		&AuditLog{},
-		&Operation{},
-		&Backup{},
-		&ServerSnapshot{},
-		&AppLog{},
-		&DbServer{},
-		&DbRegistration{},
-		&AppSetting{},
-		&RefreshToken{},
-		&ServerGroup{},
-		&ManagedServer{},
-		&AgentToken{},
-		&ServerMetric{},
-		&Alert{},
-		&AlertRule{},
-		&InAppNotification{},
-		&PushToken{},
-		&HealthCheck{},
-		&HealthCheckResult{},
-	} {
+	for _, m := range entities {
 		if gdb.Migrator().HasTable(m) {
 			continue
 		}
@@ -76,6 +83,9 @@ func OpenDatabase(databaseURL string) (*DB, error) {
 	// or deleted. Enforced at the DB layer so no API, prune job, or raw SQL
 	// path can tamper with history.
 	if err := db.ensureLogImmutability(); err != nil {
+		return nil, err
+	}
+	if err := db.ensureIndexes(); err != nil {
 		return nil, err
 	}
 	return db, nil

@@ -9,6 +9,7 @@ import { type DashboardData } from "../lib/types/dashboard";
 import { type Deployment, type Project, type Service } from "../lib/types/projects";
 import { type DiscoveryResult } from "../lib/types/discovery";
 import { handleBusEvent } from "../utils/dashboardBusEvents";
+import { groupByProject } from "../utils/services";
 
 // Data, live events, feed and modal state for the dashboard page. The page
 // shell only composes sections on top of what this hook returns.
@@ -91,18 +92,8 @@ export function useDashboard(setOnline: (v: boolean) => void) {
         ),
       );
       notifyTransitions(dash);
-      // service chips per ship (best-effort, personal scale)
-      const entries = await Promise.all(
-        dash.projects.map(async (p) => {
-          try {
-            const s = await api.services(p.id);
-            return [p.id, s] as const;
-          } catch {
-            return [p.id, []] as const;
-          }
-        }),
-      );
-      setServicesByProject(Object.fromEntries(entries));
+      // service chips per ship (best-effort)
+      setServicesByProject(groupByProject(await api.allServices().catch(() => [])));
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setOnline(true);
