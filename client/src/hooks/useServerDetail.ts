@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useEvents } from "../lib/useEvents";
 import { useUi } from "../stores/store";
+import { refreshUnlessSaving } from "./useOptimisticList";
 import type { AgentCliPlatform } from "../utils/agentCommands";
 
 export type ServerTab = "overview" | "monitoring" | "tokens" | "audit";
@@ -82,7 +83,7 @@ export function useServerDetail(serverId: number, setOnline: (v: boolean) => voi
       void qc.invalidateQueries({ queryKey: ["server-metrics-latest", serverId] });
     }
     if (ev.type === "alert.triggered" || ev.type === "alert.resolved") {
-      void qc.invalidateQueries({ queryKey: ["alerts"] });
+      refreshUnlessSaving(qc, ["alerts"]);
     }
   });
 

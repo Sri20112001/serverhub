@@ -1,14 +1,11 @@
 import { AlertTriangle } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
 import { timeAgo } from "../lib/format";
-import { useUi } from "../stores/store";
+import { useResolveAlert } from "../hooks/useResolveAlert";
 import type { Alert } from "../lib/types/alerts";
 
 // Triggered-alert banners for a single server, with inline resolve.
 export function ServerAlertsBanner({ alerts }: { alerts: Alert[] }) {
-  const qc = useQueryClient();
-  const pushToast = useUi((s) => s.pushToast);
+  const resolveAlert = useResolveAlert();
 
   if (alerts.length === 0) return null;
 
@@ -44,11 +41,7 @@ export function ServerAlertsBanner({ alerts }: { alerts: Alert[] }) {
           </div>
 
           <button
-            onClick={async () => {
-              await api.resolveAlert(a.id);
-              pushToast("Alert marked as resolved");
-              void qc.invalidateQueries({ queryKey: ["alerts"] });
-            }}
+            onClick={() => resolveAlert.mutate(a)}
             className="shrink-0 ml-4 px-2.5 py-1 text-xs font-semibold rounded-md bg-white/80 dark:bg-black/30 border border-current hover:bg-white dark:hover:bg-black/50 transition-colors cursor-pointer"
           >
             Resolve

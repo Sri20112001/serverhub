@@ -4,9 +4,10 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, AlertTriangle } from "lucide-react-native";
 import { serversApi, alertsApi } from "../../../src/api/servers";
+import { useResolveAlert } from "../../../src/hooks/useResolveAlert";
 import { colors } from "../../../src/theme/colors";
 
 const RANGES = ["1h", "6h", "24h", "7d"] as const;
@@ -37,7 +38,7 @@ function fmtUptime(sec: number): string {
 export default function ServerDetailScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const serverId = Number(id);
-  const qc = useQueryClient();
+  const resolveAlert = useResolveAlert();
   const [range, setRange] = useState<string>("1h");
 
   const { data: server, isLoading, isRefetching, refetch } = useQuery({
@@ -129,10 +130,7 @@ export default function ServerDetailScreen() {
                 {a.message}
               </Text>
             </View>
-            <TouchableOpacity onPress={async () => {
-              await alertsApi.resolve(a.id).catch(() => null);
-              void qc.invalidateQueries({ queryKey: ["alerts"] });
-            }} className="mt-1">
+            <TouchableOpacity onPress={() => resolveAlert.mutate(a)} className="mt-1">
               <Text className="text-xs underline opacity-70" style={{ color: a.severity === "CRITICAL" ? "#f87171" : "#facc15" }}>
                 Resolve
               </Text>

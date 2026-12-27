@@ -3,9 +3,10 @@ import {
   View, Text, ScrollView, TouchableOpacity, RefreshControl,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle } from "lucide-react-native";
 import { alertsApi } from "../../src/api/servers";
+import { useResolveAlert } from "../../src/hooks/useResolveAlert";
 import { colors } from "../../src/theme/colors";
 import type { Alert } from "../../src/types";
 
@@ -26,20 +27,6 @@ const SEVERITY_TEXT: Record<string, string> = {
 };
 
 function AlertCard({ alert, onResolve }: { alert: Alert; onResolve: () => void }) {
-  const [busy, setBusy] = useState(false);
-
-  const resolve = async () => {
-    setBusy(true);
-    try {
-      await alertsApi.resolve(alert.id);
-      onResolve();
-    } catch {
-      // ignore
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
     <View
       style={{
@@ -64,12 +51,11 @@ function AlertCard({ alert, onResolve }: { alert: Alert; onResolve: () => void }
         </View>
         {alert.status === "TRIGGERED" && (
           <TouchableOpacity
-            onPress={resolve}
-            disabled={busy}
+            onPress={onResolve}
             accessibilityRole="button"
             accessibilityLabel="Resolve alert"
           >
-            <CheckCircle size={16} color={busy ? colors.fog : "#22c55e"} />
+            <CheckCircle size={16} color="#22c55e" />
           </TouchableOpacity>
         )}
       </View>
@@ -83,7 +69,7 @@ function AlertCard({ alert, onResolve }: { alert: Alert; onResolve: () => void }
 }
 
 export default function AlertsScreen() {
-  const qc = useQueryClient();
+  const resolveAlert = useResolveAlert();
   const [tab, setTab] = useState<"TRIGGERED" | "RESOLVED">("TRIGGERED");
 
   const { data: alerts = [], isLoading, isRefetching, refetch } = useQuery<Alert[]>({
@@ -144,7 +130,7 @@ export default function AlertsScreen() {
           <AlertCard
             key={a.id}
             alert={a}
-            onResolve={() => void qc.invalidateQueries({ queryKey: ["alerts"] })}
+            onResolve={() => resolveAlert.mutate(a)}
           />
         ))}
       </ScrollView>

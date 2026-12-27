@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from "react";
+import React, { useState } from "react";
 import {
   View,
   Text,
@@ -30,6 +30,7 @@ import type { AmAlert, AmSilence } from "../../src/api/monitoring";
 import { rulesApi, serversApi } from "../../src/api/servers";
 import type { AlertRule, ManagedServer } from "../../src/types";
 import { useAuthStore } from "../../src/stores/authStore";
+import { useOptimisticList } from "../../src/hooks/useOptimisticList";
 import { colors } from "../../src/theme/colors";
 
 type Tab = "dashboard" | "alerts" | "silences" | "rules";
@@ -210,11 +211,9 @@ const SILENCE_DURATIONS = [
 ];
 
 function AlertsTab() {
-  const qc = useQueryClient();
   const [silencing, setSilencing] = useState<AmAlert | null>(null);
   const [silenceDur, setSilenceDur] = useState(60);
   const [silenceComment, setSilenceComment] = useState("");
-  const [busy, setBusy] = useState(false);
 
   const { data: alerts = [], isLoading, isRefetching, refetch, error } =
     useQuery<AmAlert[]>({
@@ -223,32 +222,40 @@ function AlertsTab() {
       refetchInterval: 30_000,
     });
 
-  const doSilence = useCallback(async () => {
+  const silence = useOptimisticList<
+    AmAlert,
+    { alert: AmAlert; body: Parameters<typeof monitoringApi.createSilence>[0] }
+  >({
+    queryKey: ["am-alerts"],
+    itemId: (a) => a.fingerprint,
+    request: ({ body }) => monitoringApi.createSilence(body),
+    edit: ({ alert }) => (a) =>
+      a.fingerprint === alert.fingerprint ? { ...a, status: { ...a.status, state: "suppressed" } } : a,
+    alsoRefresh: [["am-silences"]],
+    failed: ({ alert }) => `Could not silence "${alert.labels.alertname ?? "alert"}"`,
+    // Cleared only once saved, so a failed attempt can be retried as typed.
+    onSuccess: () => setSilenceComment(""),
+  });
+
+  const doSilence = () => {
     if (!silencing) return;
-    setBusy(true);
     const now = new Date();
     const end = new Date(now.getTime() + silenceDur * 60000);
     const matchers = Object.entries(silencing.labels).map(([name, value]) => ({
       name, value, isRegex: false, isEqual: true,
     }));
-    try {
-      await monitoringApi.createSilence({
+    silence.mutate({
+      alert: silencing,
+      body: {
         matchers,
         startsAt: now.toISOString(),
         endsAt: end.toISOString(),
         createdBy: "serverhub-mobile",
         comment: silenceComment || `Silenced via ServerHub mobile for ${silenceDur}m`,
-      });
-      setSilencing(null);
-      setSilenceComment("");
-      void qc.invalidateQueries({ queryKey: ["am-alerts"] });
-      void qc.invalidateQueries({ queryKey: ["am-silences"] });
-    } catch {
-      // error handled by busy state reset
-    } finally {
-      setBusy(false);
-    }
-  }, [silencing, silenceDur, silenceComment, qc]);
+      },
+    });
+    setSilencing(null);
+  };
 
   if (isLoading) return (
     <View className="flex-1 items-center justify-center">
@@ -383,13 +390,12 @@ function AlertsTab() {
                 <Text className="text-fog text-sm">Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => void doSilence()}
-                disabled={busy}
+                onPress={doSilence}
                 className="flex-1 py-3 rounded-xl items-center"
-                style={{ backgroundColor: busy ? colors.emboss : colors.ember }}
+                style={{ backgroundColor: colors.ember }}
               >
                 <Text className="text-black font-semibold text-sm">
-                  {busy ? "Creating…" : "Create silence"}
+                  Create silence
                 </Text>
               </TouchableOpacity>
             </View>
@@ -403,9 +409,6 @@ function AlertsTab() {
 // ── Silences tab ──────────────────────────────────────────────────────────────
 
 function SilencesTab() {
-  const qc = useQueryClient();
-  const [deleting, setDeleting] = useState<string | null>(null);
-
   const { data: silences = [], isLoading, isRefetching, refetch, error } =
     useQuery<AmSilence[]>({
       queryKey: ["am-silences"],
@@ -413,17 +416,14 @@ function SilencesTab() {
       refetchInterval: 60_000,
     });
 
-  const doDelete = useCallback(async (id: string) => {
-    setDeleting(id);
-    try {
-      await monitoringApi.deleteSilence(id);
-      void qc.invalidateQueries({ queryKey: ["am-silences"] });
-    } catch {
-      // ignore
-    } finally {
-      setDeleting(null);
-    }
-  }, [qc]);
+  const expire = useOptimisticList<AmSilence, AmSilence>({
+    queryKey: ["am-silences"],
+    itemId: (s) => s.id,
+    request: (silence) => monitoringApi.deleteSilence(silence.id),
+    edit: (silence) => (s) => (s.id === silence.id ? { ...s, status: { state: "expired" } } : s),
+    alsoRefresh: [["am-alerts"]],
+    failed: () => "Could not expire silence",
+  });
 
   if (isLoading) return (
     <View className="flex-1 items-center justify-center">
@@ -490,14 +490,13 @@ function SilencesTab() {
               </View>
               {s.status.state === "active" && (
                 <TouchableOpacity
-                  onPress={() => void doDelete(s.id)}
-                  disabled={deleting === s.id}
+                  onPress={() => expire.mutate(s)}
                   className="bg-emboss border border-edge rounded-lg px-2 py-1.5"
                   accessibilityRole="button"
                   accessibilityLabel="Expire silence"
                 >
                   <Text className="text-brick text-xs font-mono">
-                    {deleting === s.id ? "…" : "Expire"}
+                    Expire
                   </Text>
                 </TouchableOpacity>
               )}
@@ -689,7 +688,6 @@ function RulesTab() {
   const canDelete = role === "admin";
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<AlertRule | null>(null);
-  const [busyId, setBusyId] = useState<number | null>(null);
 
   const { data: rules = [], isLoading, isRefetching, refetch, error } =
     useQuery<AlertRule[]>({
@@ -705,29 +703,21 @@ function RulesTab() {
 
   const invalidate = () => void qc.invalidateQueries({ queryKey: ["alert-rules"] });
 
-  const toggle = async (rule: AlertRule) => {
-    setBusyId(rule.id);
-    try {
-      await rulesApi.update(rule.id, { enabled: !rule.enabled });
-      invalidate();
-    } catch {
-      // surfaced on next refetch; toggle is best-effort like silences
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const toggle = useOptimisticList<AlertRule, AlertRule>({
+    queryKey: ["alert-rules"],
+    itemId: (r) => r.id,
+    request: (rule) => rulesApi.update(rule.id, { enabled: !rule.enabled }),
+    edit: (rule) => (r) => (r.id === rule.id ? { ...r, enabled: !rule.enabled } : r),
+    failed: (rule) => `Could not turn ${rule.enabled ? "off" : "on"} "${rule.name}"`,
+  });
 
-  const remove = async (rule: AlertRule) => {
-    setBusyId(rule.id);
-    try {
-      await rulesApi.remove(rule.id);
-      invalidate();
-    } catch {
-      // ignore
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const removal = useOptimisticList<AlertRule, AlertRule>({
+    queryKey: ["alert-rules"],
+    itemId: (r) => r.id,
+    request: (rule) => rulesApi.remove(rule.id),
+    edit: (rule) => (r) => (r.id === rule.id ? null : r),
+    failed: (rule) => `Could not delete rule "${rule.name}"`,
+  });
 
   if (isLoading) return (
     <View className="flex-1 items-center justify-center">
@@ -799,10 +789,10 @@ function RulesTab() {
               {(canWrite || canDelete) && (
                 <View className="flex-row gap-2 mt-2.5">
                   {canWrite && (
-                    <TouchableOpacity onPress={() => void toggle(r)} disabled={busyId === r.id}
+                    <TouchableOpacity onPress={() => toggle.mutate(r)}
                       className="bg-emboss border border-edge rounded-lg px-2.5 py-1.5"
                       accessibilityRole="button" accessibilityLabel="Toggle rule">
-                      <Text className="text-bone text-xs font-mono">{busyId === r.id ? "…" : r.enabled ? "ON" : "OFF"}</Text>
+                      <Text className="text-bone text-xs font-mono">{r.enabled ? "ON" : "OFF"}</Text>
                     </TouchableOpacity>
                   )}
                   {canWrite && (
@@ -813,7 +803,7 @@ function RulesTab() {
                     </TouchableOpacity>
                   )}
                   {canDelete && (
-                    <TouchableOpacity onPress={() => void remove(r)} disabled={busyId === r.id}
+                    <TouchableOpacity onPress={() => removal.mutate(r)}
                       className="bg-emboss border border-edge rounded-lg px-2.5 py-1.5"
                       accessibilityRole="button" accessibilityLabel="Delete rule">
                       <Trash2 size={13} color={colors.brick} />

@@ -133,12 +133,19 @@ export function useProjectDetails(project: Project, onChanged: () => void) {
   };
 
   const deleteBackup = async (id: number) => {
+    const removed = backups.find((b) => b.id === id);
+    setBackups((list) => list.filter((b) => b.id !== id));
     try {
       await api.deleteBackup(id);
       pushToast("Snapshot deleted.");
-      void refreshLists();
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : "Delete failed", true);
+      // Put it back where the server lists it (newest first).
+      if (removed) {
+        setBackups((list) =>
+          list.some((b) => b.id === id) ? list : [...list, removed].sort((a, b) => b.id - a.id),
+        );
+      }
+      pushToast(`Could not delete snapshot: ${e instanceof Error ? e.message : "request failed"}`, true);
     }
   };
 
